@@ -1,0 +1,41 @@
+name: CI
+
+permissions: {}
+
+on:
+  # Pull requests run on pull_request; push runs only for main, so a PR branch isn't checked twice.
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Foundry project
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          # Pinned: a new Foundry release can change test semantics (1.8 made `isolate` the default).
+          # Bump it on purpose, together with the local toolchain (`foundryup --install <version>`).
+          version: v1.8.6
+
+      - name: Show Forge version
+        run: forge --version
+
+      - name: Run Forge fmt
+        run: forge fmt --check
+
+      - name: Build and check contract size
+        run: forge build --sizes src
+
+      - name: Run Forge tests
+        run: forge test -vvv

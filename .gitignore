@@ -1,0 +1,17 @@
+# Foundry
+out/
+cache/
+broadcast/
+lcov.info
+coverage/
+
+# Secrets
+.env
+.env.*
+
+# Dependencies of site/
+node_modules/
+
+# Local tools
+/.claude/
+.DS_Store

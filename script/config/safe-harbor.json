@@ -1,0 +1,26 @@
+{
+    "protocolName": "Async Swap",
+    "agreementURI": "TBD: durable link to the adopted V3 agreement",
+    "contactDetails": [
+        { "name": "Security Team", "contact": "TBD" }
+    ],
+    "bountyTerms": {
+        "bountyPercentage": 10,
+        "bountyCapUSD": 0,
+        "aggregateBountyCapUSD": 0,
+        "retainable": false,
+        "identity": 1,
+        "diligenceRequirements": "TBD"
+    },
+    "chains": [
+        {
+            "caip2ChainId": "eip155:8453",
+            "assetRecoveryAddress": "0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7",
+            "accounts": [
+                { "accountAddress": "0x91D5A147C95efee3474B0d89Ff8f9C875463a888", "childContractScope": 0 },
+                { "accountAddress": "0x411d6B5159B3E0F3cDEeD5ee87A607DA38b91357", "childContractScope": 0 },
+                { "accountAddress": "0x4f3EA396DDc3e33fA69Bc3A30706EF8Dd65d36B3", "childContractScope": 0 }
+            ]
+        }
+    ]
+}

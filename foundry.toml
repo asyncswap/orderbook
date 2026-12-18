@@ -1,0 +1,20 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["dependencies"]
+solc_version = "0.8.26"
+optimizer = true
+optimizer_runs = 10_000
+# Gas a whole test may use. Two long campaigns in one test body need more than Foundry's default 2^30.
+gas_limit = 4_000_000_000
+
+# For a longer campaign: FOUNDRY_PROFILE=deep forge test.
+[profile.default.invariant]
+runs = 64
+depth = 64
+fail_on_revert = true
+
+[profile.deep.invariant]
+runs = 256
+depth = 500
+fail_on_revert = true

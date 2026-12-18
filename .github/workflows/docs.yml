@@ -1,0 +1,67 @@
+name: Docs
+
+permissions: {}
+
+# Builds the site as a check. docs.asyncswap.org is still published from asyncswap/contracts.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "docs/**"
+      - "audit/**"
+      - "site/**"
+      - "README.md"
+      - "foundry.toml"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "docs/**"
+      - "audit/**"
+      - "site/**"
+      - "README.md"
+      - "foundry.toml"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      # Same pinned version as CI; `forge doc` generates the contract reference.
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.8.6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install site dependencies
+        working-directory: site
+        run: bun install --frozen-lockfile
+
+      - name: Build the site
+        working-directory: site
+        env:
+          DOCS_BASE_URL: https://docs.asyncswap.org
+        run: |
+          bun run build
+          test -f dist/public/index.html
+          test -f dist/public/reference/src/AsyncSwap/index.html
