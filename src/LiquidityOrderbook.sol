@@ -20,7 +20,7 @@ import {Currency} from "v4-core/types/Currency.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 
-/// @title PoolOrders
+/// @title LiquidityOrderbook
 /// @notice PROTOTYPE. Limit orders that wait as Uniswap v4 liquidity and earn LP fees. An order is liquidity in one tick
 ///         range the price has not reached. When a swap takes the price all the way through, this hook removes the
 ///         liquidity in that same swap, so the price coming back can't undo the fill.
@@ -32,7 +32,7 @@ import {PoolKey} from "v4-core/types/PoolKey.sol";
 ///
 ///      Whether a batch is crossed depends only on the current tick, so there is no last tick to keep: the hook looks at
 ///      the nearest batch on each side until one is not crossed.
-contract PoolOrders is IUnlockCallback {
+contract LiquidityOrderbook is IUnlockCallback {
     using SafeCast for uint256;
     using SafeERC20 for IERC20;
     using StateLibrary for IPoolManager;

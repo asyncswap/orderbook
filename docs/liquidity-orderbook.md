@@ -1,6 +1,6 @@
-# Pool orders (prototype)
+# Liquidity orderbook (prototype)
 
-`PoolOrders` is a separate Uniswap v4 hook for limit orders that wait as pool liquidity and earn LP fees. It is a prototype: it is unaudited, not deployed, and `AsyncSwap` doesn't use it.
+`LiquidityOrderbook` is a separate Uniswap v4 hook for limit orders that wait as pool liquidity and earn LP fees. It is a prototype: it is unaudited, not deployed, and `AsyncSwap` doesn't use it.
 
 ## How an order works
 
@@ -13,7 +13,7 @@ Orders at the same range and side share one batch. They split its proceeds and f
 
 ## Compared with book orders
 
-| | Book order (`AsyncSwap`) | Pool order (`PoolOrders`) |
+| | Book order (`AsyncSwap`) | Liquidity order (`LiquidityOrderbook`) |
 |---|---|---|
 | Fills from | Takers of the book | Any swap in the pool |
 | Price | One exact price | The average across one tick spacing |
@@ -36,7 +36,7 @@ The two don't trade with each other. The same tokens can't wait in both.
 ## Deploy
 
 ```sh
-MINIMUM=10 forge script script/08_DeployPoolOrders.s.sol --rpc-url <rpc> --account <name> --sender <address>
+MINIMUM=10 forge script script/08_DeployLiquidityOrderbook.s.sol --rpc-url <rpc> --account <name> --sender <address>
 ```
 
 This only simulates. Check what it prints, then add `--broadcast`. The PoolManager and dollar token come from [`script/Chains.sol`](../script/Chains.sol):
@@ -58,7 +58,7 @@ This only simulates. Check what it prints, then add `--broadcast`. The PoolManag
 Then create a pool. `TOKEN` is the other token, or the zero address for ETH, and `PRICE` is dollars per token:
 
 ```sh
-POOL_ORDERS=0x… TOKEN=0x… PRICE=3000 forge script script/09_CreateOrdersPool.s.sol --rpc-url <rpc> --account <name> --sender <address>
+LIQUIDITY_ORDERBOOK=0x… TOKEN=0x… PRICE=3000 forge script script/09_CreateLiquidityPool.s.sol --rpc-url <rpc> --account <name> --sender <address>
 ```
 
 Set `PRICE` to the market price, because the first swaps profit from any difference. `POOL_FEE` and `TICK_SPACING` are optional: 500 (0.05%) and 10. The pool starts with no liquidity.

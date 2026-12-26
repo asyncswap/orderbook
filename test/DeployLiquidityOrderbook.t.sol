@@ -8,24 +8,24 @@ import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {Chains} from "script/Chains.sol";
-import {DeployPoolOrders} from "script/08_DeployPoolOrders.s.sol";
-import {CreateOrdersPool} from "script/09_CreateOrdersPool.s.sol";
-import {PoolOrders} from "src/PoolOrders.sol";
+import {DeployLiquidityOrderbook} from "script/08_DeployLiquidityOrderbook.s.sol";
+import {CreateLiquidityPool} from "script/09_CreateLiquidityPool.s.sol";
+import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
 import {Token} from "./AsyncSwap.t.sol";
 
-contract DeployPoolOrdersTest is Test {
+contract DeployLiquidityOrderbookTest is Test {
     using StateLibrary for PoolManager;
 
     PoolManager pm = new PoolManager(address(this));
-    DeployPoolOrders script = new DeployPoolOrders();
+    DeployLiquidityOrderbook script = new DeployLiquidityOrderbook();
     Token usdc = new Token(6);
 
-    function _deploy(address token, string memory minimum) internal returns (PoolOrders) {
+    function _deploy(address token, string memory minimum) internal returns (LiquidityOrderbook) {
         return script.deploy(address(pm), token, "", minimum);
     }
 
     function test_deploys() public {
-        PoolOrders o = _deploy(address(usdc), "10");
+        LiquidityOrderbook o = _deploy(address(usdc), "10");
         assertEq(address(o.poolManager()), address(pm));
         assertEq(Currency.unwrap(o.usdc()), address(usdc));
         assertEq(o.minimum(), 10e6);
@@ -58,7 +58,7 @@ contract DeployPoolOrdersTest is Test {
 
     function test_nativeUsdcOnArc() public {
         vm.chainId(5042);
-        PoolOrders o = _deploy(address(0), "10");
+        LiquidityOrderbook o = _deploy(address(0), "10");
         assertTrue(o.usdc().isAddressZero());
         assertEq(o.minimum(), 10e18);
     }
@@ -74,7 +74,7 @@ contract DeployPoolOrdersTest is Test {
 
     /// @dev ETH at $3,000 comes before USDC. A token at $250 comes on either side of it.
     function test_createsPools() public {
-        PoolOrders o = _deploy(address(usdc), "10");
+        LiquidityOrderbook o = _deploy(address(usdc), "10");
         _creates(o, Currency.wrap(address(0)), 3000e6 * 1e30 / 1e18, 3000);
         (bool before, bool after_) = (false, false);
         while (!before || !after_) {
@@ -83,13 +83,13 @@ contract DeployPoolOrdersTest is Test {
             else after_ = true;
             _creates(o, Currency.wrap(address(t)), 250e6 * 1e30 / 1e18, 250);
         }
-        CreateOrdersPool create = new CreateOrdersPool();
+        CreateLiquidityPool create = new CreateLiquidityPool();
         vm.expectRevert("TOKEN is the dollar token");
         create.create(o, Currency.wrap(address(usdc)), 1e30, 500, 10);
     }
 
-    function _creates(PoolOrders o, Currency token, uint256 price, uint256 dollars) internal {
-        PoolKey memory key = new CreateOrdersPool().create(o, token, price, 500, 10);
+    function _creates(LiquidityOrderbook o, Currency token, uint256 price, uint256 dollars) internal {
+        PoolKey memory key = new CreateLiquidityPool().create(o, token, price, 500, 10);
         (uint160 root,,,) = pm.getSlot0(key.toId());
         // What 1e18 of `token` is worth, in the dollar token.
         uint256 worth = key.currency0 == token

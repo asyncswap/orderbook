@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-/// @notice What `PoolOrders` is deployed with on each chain: Uniswap's PoolManager and the main dollar token.
+/// @notice What `LiquidityOrderbook` is deployed with on each chain: Uniswap's PoolManager and the main dollar token.
 ///
 ///         USDC addresses are from https://developers.circle.com/stablecoins/usdc-contract-addresses. Robinhood Chain has
 ///         no USDC from Circle, so it uses USDG, from Paxos. PoolManagers are from

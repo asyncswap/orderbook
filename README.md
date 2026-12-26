@@ -76,8 +76,8 @@ One per step. Settings come from the environment, in whole tokens, and are descr
 | `05_ClaimOrder` | `ORDER_BLOCK`, the block the order was placed in. Not `BASE` or `QUOTE` |
 | `06_CancelOrder` | `ORDER_BLOCK`. Not `BASE` or `QUOTE` |
 | `07_Redeem` | `TOKEN`, and `AMOUNT` unless you want all of it. Not `BASE` or `QUOTE` |
-| `08_DeployPoolOrders` | Only `MINIMUM`, in dollars. For the [`PoolOrders`](docs/pool-orders.md) prototype |
-| `09_CreateOrdersPool` | Only `POOL_ORDERS`, `TOKEN` and `PRICE` |
+| `08_DeployLiquidityOrderbook` | Only `MINIMUM`, in dollars. For the [`LiquidityOrderbook`](docs/liquidity-orderbook.md) prototype |
+| `09_CreateLiquidityPool` | Only `LIQUIDITY_ORDERBOOK`, `TOKEN` and `PRICE` |
 
 `CLAIMS=pay`, `receive` or `both` makes steps 02 and 04 use claims. Step 03 takes only `receive`.
 

@@ -19,7 +19,7 @@ import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
-import {PoolOrders} from "src/PoolOrders.sol";
+import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
 import {ClaimsMinter, Token} from "./AsyncSwap.t.sol";
 
 abstract contract PoolBase is Test {
@@ -31,7 +31,7 @@ abstract contract PoolBase is Test {
     uint256 constant MIN = 2e12; // of currency1, which stands in for USDC
 
     PoolManager pm;
-    PoolOrders orders;
+    LiquidityOrderbook orders;
     PoolSwapTest swapper;
     PoolModifyLiquidityTest lp;
     Token t0;
@@ -47,7 +47,7 @@ abstract contract PoolBase is Test {
     function _deploy(bool eth) internal {
         pm = new PoolManager(address(this));
         address at = address(uint160(uint256(0x92) << 152) | FLAGS);
-        orders = PoolOrders(at);
+        orders = LiquidityOrderbook(at);
         swapper = new PoolSwapTest(pm);
         lp = new PoolModifyLiquidityTest(pm);
         (t0, t1) = (new Token(18), new Token(18));
@@ -60,7 +60,7 @@ abstract contract PoolBase is Test {
             IHooks(address(orders))
         );
         pool = key.toId();
-        deployCodeTo("PoolOrders.sol:PoolOrders", abi.encode(pm, key.currency1, MIN), at);
+        deployCodeTo("LiquidityOrderbook.sol:LiquidityOrderbook", abi.encode(pm, key.currency1, MIN), at);
         pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
         _fund(address(this));
         _fund(ana);
@@ -134,7 +134,7 @@ abstract contract PoolBase is Test {
     }
 }
 
-contract PoolOrdersTest is PoolBase {
+contract LiquidityOrderbookTest is PoolBase {
     function setUp() public virtual {
         _deploy(_eth());
     }
@@ -150,7 +150,7 @@ contract PoolOrdersTest is PoolBase {
         _moveTo(105); // inside
         assertFalse(orders.getBatch(id).filled);
         _moveTo(110); // through
-        PoolOrders.Batch memory b = orders.getBatch(id);
+        LiquidityOrderbook.Batch memory b = orders.getBatch(id);
         assertTrue(b.filled);
         assertApproxEqRel(b.proceeds, _worth(paid, 100), 1e6); // within 1e-12
 
@@ -160,7 +160,7 @@ contract PoolOrdersTest is PoolBase {
         assertEq(t1.balanceOf(ana) - had, amount1);
         // It earned the pool's 0.05% on what it sold.
         assertApproxEqRel(amount1 - b.proceeds, uint256(b.proceeds) * FEE / (1e6 - FEE), 1e12);
-        vm.expectRevert(PoolOrders.NoOrder.selector);
+        vm.expectRevert(LiquidityOrderbook.NoOrder.selector);
         orders.claim(id, ana);
     }
 
@@ -169,7 +169,7 @@ contract PoolOrdersTest is PoolBase {
         _moveTo(-95);
         assertFalse(orders.getBatch(id).filled);
         _moveTo(-101);
-        PoolOrders.Batch memory b = orders.getBatch(id);
+        LiquidityOrderbook.Batch memory b = orders.getBatch(id);
         assertTrue(b.filled);
         assertApproxEqRel(_worth(b.proceeds, -100), paid, 1e6);
         (uint256 amount0, uint256 amount1) = _cancel(ana, id); // cancelling a filled order pays it
@@ -348,18 +348,18 @@ contract PoolOrdersTest is PoolBase {
 
     function test_refusesWhatThePriceHasReached() public {
         _moveTo(5);
-        _refuses(0, true, PoolOrders.PriceAlreadyThere.selector); // inside
-        _refuses(0, false, PoolOrders.PriceAlreadyThere.selector);
-        _refuses(-10, true, PoolOrders.PriceAlreadyThere.selector); // past
-        _refuses(10, false, PoolOrders.PriceAlreadyThere.selector);
-        _refuses(15, true, PoolOrders.MisalignedTick.selector);
+        _refuses(0, true, LiquidityOrderbook.PriceAlreadyThere.selector); // inside
+        _refuses(0, false, LiquidityOrderbook.PriceAlreadyThere.selector);
+        _refuses(-10, true, LiquidityOrderbook.PriceAlreadyThere.selector); // past
+        _refuses(10, false, LiquidityOrderbook.PriceAlreadyThere.selector);
+        _refuses(15, true, LiquidityOrderbook.MisalignedTick.selector);
         _place(ana, 10, true, 1e18); // the closest on each side
         _place(ana, -10, false, 1e18);
         PoolKey memory other = key;
         other.hooks = IHooks(address(0));
-        vm.expectRevert(PoolOrders.WrongPool.selector);
+        vm.expectRevert(LiquidityOrderbook.WrongPool.selector);
         orders.place(other, 10, true, 1e18);
-        vm.expectRevert(PoolOrders.WrongPool.selector);
+        vm.expectRevert(LiquidityOrderbook.WrongPool.selector);
         orders.clear(other, 1);
     }
 
@@ -390,7 +390,7 @@ contract PoolOrdersTest is PoolBase {
                 CustomRevert.WrappedError.selector,
                 address(orders),
                 IHooks.beforeInitialize.selector,
-                abi.encodeWithSelector(PoolOrders.NotUsdcPool.selector),
+                abi.encodeWithSelector(LiquidityOrderbook.NotUsdcPool.selector),
                 abi.encodeWithSelector(Hooks.HookCallFailed.selector)
             )
         );
@@ -398,7 +398,7 @@ contract PoolOrdersTest is PoolBase {
         // So there is no pool to place an order in.
         vm.expectRevert(Pool.PoolNotInitialized.selector);
         orders.place(other, 10, true, 1e18);
-        vm.expectRevert(PoolOrders.NotPoolManager.selector);
+        vm.expectRevert(LiquidityOrderbook.NotPoolManager.selector);
         orders.beforeInitialize(address(this), key, 0);
         // Any other pair with it is fine.
         other = _pairWithUsdc(address(a));
@@ -417,41 +417,41 @@ contract PoolOrdersTest is PoolBase {
         _place(ana, 100, true, 1000); // but ana can add a little to their own
         _cancel(ana, id);
         vm.prank(ana);
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector); // gone, so it no longer counts
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector); // gone, so it no longer counts
         orders.place{value: _eth() ? 1000 : 0}(key, 100, true, 1000);
     }
 
     function _tooSmall(int24 tick, bool zeroForOne, uint256 amount) internal {
         uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
         vm.prank(ben);
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
         orders.place{value: value}(key, tick, zeroForOne, amount);
     }
 
     function test_noMinimumStillNeedsToAskForSomething() public {
         address at = address(uint160(uint256(0x93) << 152) | FLAGS);
-        deployCodeTo("PoolOrders.sol:PoolOrders", abi.encode(pm, key.currency1, 0), at);
+        deployCodeTo("LiquidityOrderbook.sol:LiquidityOrderbook", abi.encode(pm, key.currency1, 0), at);
         key.hooks = IHooks(at);
         pm.initialize(key, TickMath.getSqrtPriceAtTick(200_000)); // one of currency1 is almost none of currency0
         vm.startPrank(ana);
         t1.approve(at, type(uint256).max);
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
-        PoolOrders(at).place(key, 199_980, false, 1e6);
-        PoolOrders(at).place(key, 199_980, false, 1e10);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
+        LiquidityOrderbook(at).place(key, 199_980, false, 1e6);
+        LiquidityOrderbook(at).place(key, 199_980, false, 1e10);
         vm.stopPrank();
     }
 
     /// @dev One minimum covers buyers and sellers of ETH at about $3,000, with no price feed.
     function test_tenUsdcMinimum() public {
         Token usdc = new Token(6);
-        PoolOrders o = _tenUsdc(usdc, 0x94);
+        LiquidityOrderbook o = _tenUsdc(usdc, 0x94);
         key = PoolKey(Currency.wrap(address(0)), Currency.wrap(address(usdc)), FEE, SPACING, IHooks(address(o)));
         pm.initialize(key, TickMath.getSqrtPriceAtTick(-196_255));
         vm.startPrank(ana);
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
         o.place(key, -196_270, false, 9.99e6);
         o.place(key, -196_270, false, 10e6); // exactly 10 USDC is enough
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
         o.place{value: 0.0033e18}(key, -196_250, true, 0.0033e18); // about $9.90 of ETH
         o.place{value: 0.0034e18}(key, -196_250, true, 0.0034e18); // about $10.20
         vm.stopPrank();
@@ -461,28 +461,28 @@ contract PoolOrdersTest is PoolBase {
     function test_tenUsdcMinimumAsCurrency0() public {
         (Token usdc, Token weth) = (new Token(6), new Token(18));
         while (address(weth) < address(usdc)) weth = new Token(18);
-        PoolOrders o = _tenUsdc(usdc, 0x95);
+        LiquidityOrderbook o = _tenUsdc(usdc, 0x95);
         key = PoolKey(Currency.wrap(address(usdc)), Currency.wrap(address(weth)), FEE, SPACING, IHooks(address(o)));
         pm.initialize(key, TickMath.getSqrtPriceAtTick(196_255));
         weth.mint(ana, 1e18);
         vm.startPrank(ana);
         weth.approve(address(o), type(uint256).max);
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
         o.place(key, 196_260, true, 9.99e6);
         o.place(key, 196_260, true, 10e6);
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
         o.place(key, 196_240, false, 0.0033e18);
         o.place(key, 196_240, false, 0.0034e18);
         vm.stopPrank();
     }
 
-    function _tenUsdc(Token usdc, uint256 prefix) internal returns (PoolOrders) {
+    function _tenUsdc(Token usdc, uint256 prefix) internal returns (LiquidityOrderbook) {
         address at = address(uint160(prefix << 152) | FLAGS);
-        deployCodeTo("PoolOrders.sol:PoolOrders", abi.encode(pm, usdc, 10e6), at);
+        deployCodeTo("LiquidityOrderbook.sol:LiquidityOrderbook", abi.encode(pm, usdc, 10e6), at);
         usdc.mint(ana, 1e12);
         vm.prank(ana);
         usdc.approve(at, type(uint256).max);
-        return PoolOrders(at);
+        return LiquidityOrderbook(at);
     }
 
     /// @dev What it costs to make a swap clear one more range, against what that costs the swap.
@@ -501,13 +501,13 @@ contract PoolOrdersTest is PoolBase {
     function test_onlyOwnersAndThePoolManager() public {
         (uint256 id,) = _place(ana, 100, true, 1e18);
         vm.prank(ben);
-        vm.expectRevert(PoolOrders.NoOrder.selector);
+        vm.expectRevert(LiquidityOrderbook.NoOrder.selector);
         orders.cancel(id, false);
-        vm.expectRevert(PoolOrders.NotFilled.selector); // so nobody can cancel for someone else
+        vm.expectRevert(LiquidityOrderbook.NotFilled.selector); // so nobody can cancel for someone else
         orders.claim(id, ana);
-        vm.expectRevert(PoolOrders.NotPoolManager.selector);
+        vm.expectRevert(LiquidityOrderbook.NotPoolManager.selector);
         orders.unlockCallback("");
-        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
         vm.prank(ana);
         orders.place(key, -100, false, 0);
     }
@@ -527,7 +527,7 @@ contract PoolOrdersTest is PoolBase {
     function test_tokensThatTakeAFeeAreRefused() public {
         t1.setTransferFee(100);
         vm.prank(ana);
-        vm.expectRevert(PoolOrders.WrongAmountArrived.selector);
+        vm.expectRevert(LiquidityOrderbook.WrongAmountArrived.selector);
         orders.place(key, -100, false, 1e18);
     }
 
@@ -547,7 +547,8 @@ contract PoolOrdersTest is PoolBase {
         } catch (bytes memory why) {
             // Huge amounts at extreme prices need more liquidity than fits in a tick, or in 128 bits.
             assertTrue(
-                bytes4(why) == PoolOrders.OrderTooSmall.selector || bytes4(why) == Pool.TickLiquidityOverflow.selector
+                bytes4(why) == LiquidityOrderbook.OrderTooSmall.selector
+                    || bytes4(why) == Pool.TickLiquidityOverflow.selector
                     || bytes4(why) == SafeCast.SafeCastOverflow.selector
             );
             assertEq(key.currency0.balanceOf(ana) + key.currency1.balanceOf(ana), had);
@@ -595,7 +596,7 @@ contract PoolOrdersTest is PoolBase {
     }
 }
 
-contract PoolOrdersEthTest is PoolOrdersTest {
+contract LiquidityOrderbookEthTest is LiquidityOrderbookTest {
     function _eth() internal pure override returns (bool) {
         return true;
     }
@@ -606,10 +607,10 @@ contract PoolOrdersEthTest is PoolOrdersTest {
         assertEq(had - ana.balance, paid);
         assertEq(address(orders).balance, 0);
         vm.prank(ana);
-        vm.expectRevert(PoolOrders.WrongValue.selector);
+        vm.expectRevert(LiquidityOrderbook.WrongValue.selector);
         orders.place{value: 1}(key, 100, true, 2);
         vm.prank(ana);
-        vm.expectRevert(PoolOrders.WrongValue.selector);
+        vm.expectRevert(LiquidityOrderbook.WrongValue.selector);
         orders.place{value: 1}(key, -100, false, 1);
     }
 }
@@ -639,7 +640,7 @@ contract PoolHandler is PoolBase {
         vm.prank(by);
         try orders.place{value: value}(key, tick, zeroForOne, amount) {}
         catch (bytes memory why) {
-            assertEq(bytes4(why), PoolOrders.OrderTooSmall.selector);
+            assertEq(bytes4(why), LiquidityOrderbook.OrderTooSmall.selector);
             assertLt(amount, 2.2e12, "refused a large enough order"); // prices here are within 6% of 1
             ++refused;
         }
@@ -682,7 +683,7 @@ contract PoolHandler is PoolBase {
     function _closeOne(uint256 id, address by, bool byClaim) internal {
         uint128 mine = orders.liquidityOf(id, by);
         if (mine == 0) return;
-        PoolOrders.Batch memory b = orders.getBatch(id);
+        LiquidityOrderbook.Batch memory b = orders.getBatch(id);
         uint256 had0 = key.currency0.balanceOf(by);
         uint256 had1 = key.currency1.balanceOf(by);
         uint256 a0;
@@ -709,7 +710,7 @@ contract PoolHandler is PoolBase {
         bool anyUp;
         bool anyDown;
         for (uint256 id = 1; id <= orders.lastBatch(); ++id) {
-            PoolOrders.Batch memory b = orders.getBatch(id);
+            LiquidityOrderbook.Batch memory b = orders.getBatch(id);
             uint256 sum;
             for (uint256 i; i < 3; ++i) {
                 uint128 one = orders.liquidityOf(id, who[i]);
@@ -762,12 +763,12 @@ contract PoolHandler is PoolBase {
 /// @dev Its tokens call it as they move, and it then swaps through its own order, paying in claims.
 contract SwappingOwner {
     PoolManager immutable PM;
-    PoolOrders immutable ORDERS;
+    LiquidityOrderbook immutable ORDERS;
     PoolKey key;
     uint160 public target;
     uint256 public swaps;
 
-    constructor(PoolManager pm, PoolOrders orders, PoolKey memory k) {
+    constructor(PoolManager pm, LiquidityOrderbook orders, PoolKey memory k) {
         (PM, ORDERS, key) = (pm, orders, k);
         Token(Currency.unwrap(k.currency0)).approve(address(orders), type(uint256).max);
     }
@@ -810,7 +811,7 @@ library StateHelper {
     }
 }
 
-contract PoolOrdersReentrancyTest is PoolBase {
+contract LiquidityOrderbookReentrancyTest is PoolBase {
     function setUp() public {
         _deploy(false);
     }
@@ -849,7 +850,7 @@ contract PoolOrdersReentrancyTest is PoolBase {
     }
 }
 
-contract PoolOrdersInvariants is Test {
+contract LiquidityOrderbookInvariants is Test {
     PoolHandler h;
 
     function _eth() internal pure virtual returns (bool) {
@@ -874,7 +875,7 @@ contract PoolOrdersInvariants is Test {
     }
 }
 
-contract PoolOrdersEthInvariants is PoolOrdersInvariants {
+contract LiquidityOrderbookEthInvariants is LiquidityOrderbookInvariants {
     function _eth() internal pure override returns (bool) {
         return true;
     }

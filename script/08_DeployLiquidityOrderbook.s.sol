@@ -5,16 +5,16 @@ import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IER
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Hooks} from "v4-core/libraries/Hooks.sol";
 import {Currency} from "v4-core/types/Currency.sol";
-import {PoolOrders} from "src/PoolOrders.sol";
+import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
 import {Chains} from "./Chains.sol";
 import {Step, console} from "./Step.sol";
 
-/// @notice Deploys PoolOrders, a prototype, at an address whose low bits carry its hook permissions.
+/// @notice Deploys LiquidityOrderbook, a prototype, at an address whose low bits carry its hook permissions.
 ///         MINIMUM is the least an order can be worth, in whole USDC: 10 unless set. The PoolManager and USDC come from
 ///         `Chains.sol`. Set POOL_MANAGER or USDC to use others, or for a chain that isn't there. On Arc, USDC as the zero
 ///         address is its native form. All three are fixed forever.
-contract DeployPoolOrders is Step {
-    function run() external returns (PoolOrders) {
+contract DeployLiquidityOrderbook is Step {
+    function run() external returns (LiquidityOrderbook) {
         Chains.Chain memory chain = Chains.get(block.chainid);
         address manager = vm.envOr("POOL_MANAGER", chain.poolManager);
         // Not from the default, because the zero address is a valid choice.
@@ -27,7 +27,7 @@ contract DeployPoolOrders is Step {
     /// @param symbol What the token must call itself, or empty for anything.
     function deploy(address manager, address usdc, string memory symbol, string memory wholeMinimum)
         public
-        returns (PoolOrders orders)
+        returns (LiquidityOrderbook orders)
     {
         require(manager.code.length != 0, "no PoolManager here");
         // Ether is the native token everywhere else, and it isn't worth a dollar.
@@ -42,7 +42,8 @@ contract DeployPoolOrders is Step {
         uint256 minimum = _parse(wholeMinimum, decimals);
         require(minimum != 0, "MINIMUM must be more than zero");
 
-        bytes memory initCode = abi.encodePacked(type(PoolOrders).creationCode, abi.encode(manager, usdc, minimum));
+        bytes memory initCode =
+            abi.encodePacked(type(LiquidityOrderbook).creationCode, abi.encode(manager, usdc, minimum));
         bytes32 hash = keccak256(initCode);
         uint160 flags = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG;
         uint256 salt;
@@ -54,7 +55,7 @@ contract DeployPoolOrders is Step {
         vm.broadcast();
         (bool ok,) = CREATE2_FACTORY.call(abi.encodePacked(bytes32(salt), initCode));
         require(ok && at.code.length != 0, "deployment failed");
-        orders = PoolOrders(at);
+        orders = LiquidityOrderbook(at);
         require(
             address(orders.poolManager()) == manager && Currency.unwrap(orders.usdc()) == usdc
                 && orders.minimum() == minimum,
@@ -63,6 +64,6 @@ contract DeployPoolOrders is Step {
         console.log("PoolManager", manager);
         console.log("Dollar token", found, usdc);
         console.log("Minimum", wholeMinimum, minimum);
-        console.log("PoolOrders", at);
+        console.log("LiquidityOrderbook", at);
     }
 }

@@ -22,7 +22,7 @@ Use the zero address as `BASE` to trade ETH.
 | Cancel | `ORDER_BLOCK=<block> forge script script/06_CancelOrder.s.sol $WALLET` |
 | Redeem claims | `TOKEN=0x… forge script script/07_Redeem.s.sol $WALLET` |
 
-- **Steps 08 and 09** deploy the `PoolOrders` prototype and create a pool for it. See [pool orders](pool-orders.md#deploy).
+- **Steps 08 and 09** deploy the `LiquidityOrderbook` prototype and create a pool for it. See [liquidity orderbook](liquidity-orderbook.md#deploy).
 - **To use claims**, add `CLAIMS=pay`, `receive` or `both` when you place or fill. Through Uniswap, only `receive` works. See [trade in claims](trade.md#trade-in-claims).
 - **`AMOUNT` is what you pay**, in whole tokens: quote for a buy, base for a sell.
 - **The pool is only needed for step 03.** The order book needs no setup.
