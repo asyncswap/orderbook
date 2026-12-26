@@ -7,7 +7,7 @@ frozen here before an audit begins.
 
 | File | Lines | What it does |
 | --- | --- | --- |
-| [`src/AsyncSwap.sol`](../src/AsyncSwap.sol) | 441 | Orders, matching, claims, fees, settlement and the Uniswap v4 hook |
+| [`src/AsyncSwap.sol`](../src/AsyncSwap.sol) | 473 | Orders, matching, claims, fees, settlement and the Uniswap v4 hook |
 | [`src/Book.sol`](../src/Book.sol) | 150 | Price slots, the queue at each price, the best-price bitmap, and the amount and fee math |
 | [`src/IFiller.sol`](../src/IFiller.sol) | 13 | The flash-fill callback |
 

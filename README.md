@@ -29,6 +29,7 @@ The contract is [`src/AsyncSwap.sol`](src/AsyncSwap.sol), and the queues and pri
 | --- | --- | --- |
 | `place(base, quote, isBuy, amount, price, claims)` | Maker | Trades what it can, and leaves the rest in the book |
 | `fill(base, quote, isBuy, amountIn, limit, claims, data)` | Anyone | Trades with the book and leaves nothing in it |
+| `fillAll(base, quote, isBuy, amountIn, limit, claims, data)` | Anyone | The same, but trades all of `amountIn` or nothing |
 | `claim(order)` | Anyone | Pays the order's owner for what has sold |
 | `cancel(order, asClaims)` | Maker | Returns what is left and pays what has sold |
 | `redeem(currency, amount)` | Anyone | Turns your PoolManager claims into tokens or ETH |

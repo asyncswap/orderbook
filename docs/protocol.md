@@ -38,7 +38,7 @@ Deposits sit in Uniswap v4's PoolManager, and AsyncSwap holds them as ERC-6909 c
 | Action | What moves |
 | --- | --- |
 | `place` | Your deposit goes into the PoolManager. What trades at once comes out to you |
-| `fill` | The output goes to the filler, then their payment goes in |
+| `fill`, `fillAll` | The output goes to the filler, then their payment goes in |
 | `claim` | The proceeds go to the order's owner |
 | `cancel` | What is left, and any proceeds, go to the owner, as tokens or claims |
 | `redeem` | Your claims become tokens or ETH |

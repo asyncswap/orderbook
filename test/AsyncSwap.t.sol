@@ -121,6 +121,25 @@ contract Reenterer is IFiller {
     }
 }
 
+/// @dev Flash fills all or nothing, and pays from its own balance.
+contract AllFiller is IFiller {
+    AsyncSwap immutable SWAP;
+    uint256 public calls;
+
+    constructor(AsyncSwap s) {
+        SWAP = s;
+    }
+
+    function run(Currency base, Currency quote, uint256 amountIn, uint256 limit) external {
+        SWAP.fillAll(base, quote, true, amountIn, limit, Claims.None, "x");
+    }
+
+    function onFill(Currency input, Currency, uint256 owed, uint256, bytes calldata) external {
+        ++calls;
+        ERC20(Currency.unwrap(input)).approve(msg.sender, owed);
+    }
+}
+
 contract NonPayer is IFiller {
     function run(AsyncSwap s, Currency base, Currency quote) external {
         s.fill(base, quote, true, 1e18, type(uint256).max, Claims.None, "x");
@@ -576,6 +595,87 @@ contract AsyncSwapTest is Base {
         swap.fill(s, s, true, 1e18, 1e30, Claims.None, "");
     }
 
+    function test_fillAllTakesEverythingAcrossPrices() public {
+        Order memory first = _place(maker, false, 10e18, P250);
+        Order memory second = _place(maker, false, 10e18, 252e18);
+        vm.prank(taker);
+        (uint256 paid, uint256 received) = swap.fillAll(s, u, true, 2_500e6 + 1_260e6, 252e18, Claims.None, "");
+        assertEq(paid, 3_760e6);
+        assertEq(received, 15e18 - _fee(15e18));
+        assertEq(_left(first), 0);
+        assertEq(_left(second), 5e18);
+    }
+
+    function test_fillAllOrNothing() public {
+        // An empty book, whatever the limit.
+        _cannotFillAll(true, 250e6, type(uint256).max);
+        _cannotFillAll(false, 1e18, 0);
+
+        Order memory cheap = _place(maker, false, 10e18, P250);
+        Order memory dear = _place(maker, false, 10e18, 252e18);
+        _cannotFillAll(true, 2_500e6 + 1, P250); // one unit more than waits within the limit
+        _cannotFillAll(true, 2_500e6 + 2_520e6 + 1, type(uint256).max); // one unit more than waits at all
+        _cannotFillAll(true, 250e6, P250 - 1);
+        _cannotFillAll(true, 0, P250);
+        assertEq(_left(cheap), 10e18);
+        assertEq(_left(dear), 10e18);
+        assertEq(swap.fees(s), 0);
+
+        vm.prank(taker);
+        (uint256 paid,) = swap.fillAll(s, u, true, 2_500e6, P250, Claims.None, "");
+        assertEq(paid, 2_500e6);
+    }
+
+    function _cannotFillAll(bool isBuy, uint256 amount, uint256 limit) internal {
+        vm.prank(taker);
+        vm.expectRevert(AsyncSwap.NotAllFilled.selector);
+        swap.fillAll(s, u, isBuy, amount, limit, Claims.None, "");
+    }
+
+    /// @dev One unit of USDC is worth 4e9 units of stock at $250, so less than that can't trade and isn't taken.
+    function test_fillAllLeavesLessThanOneUnit() public {
+        _place(maker, true, 2_500e6, P250);
+        uint256 had = stock.balanceOf(taker);
+        vm.prank(taker);
+        (uint256 paid,) = swap.fillAll(s, u, false, 10e18 + 4e9 - 1, P250, Claims.None, "");
+        assertEq(paid, 10e18);
+        assertEq(had - stock.balanceOf(taker), 10e18);
+
+        _place(maker, true, 2_500e6, P250);
+        _cannotFillAll(false, 10e18 + 4e9, P250);
+        _cannotFillAll(false, 4e9 - 1, P250); // too little to trade at all
+    }
+
+    function test_fillAllStopsAtMaxLevels() public {
+        uint256 levels = swap.MAX_LEVELS();
+        for (uint256 i; i <= levels; ++i) {
+            _place(maker, true, 1e6, P250 - i * 1e15);
+        }
+        _cannotFillAll(false, 100e18, 0);
+        vm.prank(taker);
+        (uint256 paid,) = swap.fill(s, u, false, 100e18, 0, Claims.None, "");
+        assertGt(paid, 0);
+    }
+
+    function test_fillAllRefusesTooLargeAnAmount() public {
+        _place(maker, false, 10e18, P250);
+        vm.prank(taker);
+        vm.expectRevert(AsyncSwap.AmountTooLarge.selector);
+        swap.fillAll(s, u, true, type(uint256).max, P250, Claims.None, "");
+    }
+
+    /// @dev Nothing is sent to the filler, and its callback doesn't run, unless everything traded.
+    function test_flashFillAll() public {
+        _place(maker, false, 10e18, P250);
+        AllFiller filler = new AllFiller(swap);
+        usdc.mint(address(filler), 2_500e6);
+        vm.expectRevert(AsyncSwap.NotAllFilled.selector);
+        filler.run(s, u, 2_500e6 + 1, P250);
+        filler.run(s, u, 2_500e6, P250);
+        assertEq(filler.calls(), 1);
+        assertEq(stock.balanceOf(address(filler)), 10e18 - _fee(10e18));
+    }
+
     /// @dev The point of the design. Execution gas of the match itself, from a cold start.
     function test_fillCostDoesNotGrowWithOrders() public {
         uint256[4] memory sizes = [uint256(1), 10, 100, 1000];
@@ -675,6 +775,9 @@ contract Handler is Base {
     Plain[] book;
     address[3] who;
     uint256 public actions;
+    uint256 public allFilled;
+    uint256 public allRefused;
+    uint256 lastPrice; // the last one `_plainMatch` reached
     mapping(bool => uint256) public crossed;
     mapping(bool => mapping(uint256 => uint32)) placed;
 
@@ -719,6 +822,7 @@ contract Handler is Base {
             }
             if (at == 0) return (paid, received);
             uint256 price = book[at - 1].order.price;
+            lastPrice = price;
             uint256 want = isBuy ? (budget - paid) * 1e30 / price : (budget - paid) * price / 1e30;
             if (want > level) want = level;
             if (want == 0) return (paid, received);
@@ -799,6 +903,48 @@ contract Handler is Base {
         assertEq(cost, paid, "fill: paid");
         assertEq(received, gross - _fee(gross), "fill: received");
         ++actions;
+    }
+
+    /// @dev Everything trades, up to less than one unit's worth, or nothing changes.
+    function fillAll(uint256 w, bool isBuy, uint256 a, uint256 p, uint256 kind) external {
+        uint256 amount = _amount(isBuy, a, kind);
+        (uint256 paid, uint256 gross) = _plainMatchAll(isBuy, amount, _price(p));
+        _fillAllAs(who[w % 3], isBuy, amount, _price(p), _mode(kind), paid, gross - _fee(gross));
+        ++actions;
+    }
+
+    /// @dev Zeros, and the plain book as it was, if not everything trades.
+    function _plainMatchAll(bool isBuy, uint256 amount, uint256 limit) internal returns (uint256 paid, uint256 gross) {
+        uint256[] memory left = new uint256[](book.length);
+        for (uint256 i; i < left.length; ++i) {
+            left[i] = book[i].left;
+        }
+        (paid, gross) = _plainMatch(isBuy, amount, limit);
+        uint256 rest = amount - paid;
+        if (paid != 0 && (isBuy ? rest * 1e30 < lastPrice : rest * lastPrice < 1e30)) return (paid, gross);
+        for (uint256 i; i < left.length; ++i) {
+            book[i].left = left[i];
+        }
+        return (0, 0);
+    }
+
+    function _fillAllAs(address by, bool isBuy, uint256 amount, uint256 limit, Claims claims, uint256 paid, uint256 out)
+        internal
+    {
+        uint256[4] memory had = _balances(by);
+        uint256 value = _value(isBuy, amount, claims);
+        if (paid == 0) vm.expectRevert(AsyncSwap.NotAllFilled.selector);
+        vm.prank(by);
+        (uint256 cost, uint256 received) = swap.fillAll{value: value}(s, u, isBuy, amount, limit, claims, "");
+        if (paid == 0) {
+            ++allRefused;
+            (cost, received) = (0, 0); // a call expected to revert returns nothing
+        } else {
+            ++allFilled;
+        }
+        assertEq(cost, paid, "fillAll: paid");
+        assertEq(received, out, "fillAll: received");
+        _moved(by, had, isBuy, cost, received, claims);
     }
 
     /// @dev Also checks that exactly what `fill` reports has moved, after any refund.
@@ -933,10 +1079,10 @@ contract AsyncSwapInvariants is Test {
     function setUp() public {
         h = new Handler(_eth());
         targetContract(address(h));
-        bytes4[] memory f = new bytes4[](7);
+        bytes4[] memory f = new bytes4[](8);
         (f[0], f[1], f[2]) = (h.place.selector, h.place.selector, h.fill.selector);
         (f[3], f[4], f[5]) = (h.claim.selector, h.cancel.selector, h.collect.selector);
-        f[6] = h.redeem.selector;
+        (f[6], f[7]) = (h.redeem.selector, h.fillAll.selector);
         targetSelector(FuzzSelector(address(h), f));
     }
 
