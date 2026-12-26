@@ -1,0 +1,881 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {PoolManager} from "v4-core/PoolManager.sol";
+import {IHooks} from "v4-core/interfaces/IHooks.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/interfaces/IPoolManager.sol";
+import {CustomRevert} from "v4-core/libraries/CustomRevert.sol";
+import {Hooks} from "v4-core/libraries/Hooks.sol";
+import {Pool} from "v4-core/libraries/Pool.sol";
+import {SafeCast} from "v4-core/libraries/SafeCast.sol";
+import {SqrtPriceMath} from "v4-core/libraries/SqrtPriceMath.sol";
+import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/libraries/TickMath.sol";
+import {TransientStateLibrary} from "v4-core/libraries/TransientStateLibrary.sol";
+import {PoolModifyLiquidityTest} from "v4-core/test/PoolModifyLiquidityTest.sol";
+import {PoolSwapTest} from "v4-core/test/PoolSwapTest.sol";
+import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
+import {Currency} from "v4-core/types/Currency.sol";
+import {PoolId} from "v4-core/types/PoolId.sol";
+import {PoolKey} from "v4-core/types/PoolKey.sol";
+import {PoolOrders} from "src/PoolOrders.sol";
+import {ClaimsMinter, Token} from "./AsyncSwap.t.sol";
+
+abstract contract PoolBase is Test {
+    using StateLibrary for PoolManager;
+
+    int24 constant SPACING = 10;
+    uint24 constant FEE = 500; // 0.05%
+    uint160 constant FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG;
+    uint256 constant MIN = 2e12; // of currency1, which stands in for USDC
+
+    PoolManager pm;
+    PoolOrders orders;
+    PoolSwapTest swapper;
+    PoolModifyLiquidityTest lp;
+    Token t0;
+    Token t1;
+    PoolKey key;
+    PoolId pool;
+    address ana = makeAddr("ana");
+    address ben = makeAddr("ben");
+
+    receive() external payable {}
+
+    /// @dev A pool at tick 0 with some liquidity everywhere.
+    function _deploy(bool eth) internal {
+        pm = new PoolManager(address(this));
+        address at = address(uint160(uint256(0x92) << 152) | FLAGS);
+        orders = PoolOrders(at);
+        swapper = new PoolSwapTest(pm);
+        lp = new PoolModifyLiquidityTest(pm);
+        (t0, t1) = (new Token(18), new Token(18));
+        if (address(t0) > address(t1)) (t0, t1) = (t1, t0);
+        key = PoolKey(
+            Currency.wrap(eth ? address(0) : address(t0)),
+            Currency.wrap(address(t1)),
+            FEE,
+            SPACING,
+            IHooks(address(orders))
+        );
+        pool = key.toId();
+        deployCodeTo("PoolOrders.sol:PoolOrders", abi.encode(pm, key.currency1, MIN), at);
+        pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
+        _fund(address(this));
+        _fund(ana);
+        _fund(ben);
+        lp.modifyLiquidity{value: eth ? 1e24 : 0}(key, ModifyLiquidityParams(-10_000, 10_000, 1e22, 0), "");
+    }
+
+    function _fund(address who) internal {
+        vm.deal(who, 1e30);
+        t0.mint(who, 1e30);
+        t1.mint(who, 1e30);
+        address[3] memory spenders = [address(orders), address(swapper), address(lp)];
+        for (uint256 i; i < 3; ++i) {
+            vm.startPrank(who);
+            t0.approve(spenders[i], type(uint256).max);
+            t1.approve(spenders[i], type(uint256).max);
+            vm.stopPrank();
+        }
+    }
+
+    function _tick() internal view returns (int24 tick) {
+        (, tick,,) = pm.getSlot0(pool);
+    }
+
+    /// @dev Swaps until the price is at `tick`.
+    function _moveTo(int24 tick) internal {
+        _moveToPrice(TickMath.getSqrtPriceAtTick(tick));
+    }
+
+    function _moveToPrice(uint160 target) internal {
+        (uint160 now_,,,) = pm.getSlot0(pool);
+        if (target == now_) return;
+        bool zeroForOne = target < now_;
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? 1e26 : 0;
+        swapper.swap{value: value}(
+            key, SwapParams(zeroForOne, -1e26, target), PoolSwapTest.TestSettings(false, false), ""
+        );
+    }
+
+    function _place(address who, int24 tick, bool zeroForOne, uint256 amount)
+        internal
+        returns (uint256 batch, uint256 paid)
+    {
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
+        vm.prank(who);
+        return orders.place{value: value}(key, tick, zeroForOne, amount);
+    }
+
+    function _cancel(address who, uint256 batch) internal returns (uint256, uint256) {
+        vm.prank(who);
+        return orders.cancel(batch, false);
+    }
+
+    function _held(Currency c) internal view returns (uint256) {
+        return pm.balanceOf(address(orders), c.toId());
+    }
+
+    /// @dev What an order pays and gets, if it is all still to fill.
+    function _amounts(uint128 liquidity, int24 tick) internal pure returns (uint256, uint256) {
+        uint160 a = TickMath.getSqrtPriceAtTick(tick);
+        uint160 b = TickMath.getSqrtPriceAtTick(tick + SPACING);
+        return
+            (SqrtPriceMath.getAmount0Delta(a, b, liquidity, true), SqrtPriceMath.getAmount1Delta(a, b, liquidity, true));
+    }
+
+    /// @dev What `amount` of currency0 is worth at the average price of the range at `tick`.
+    function _worth(uint256 amount, int24 tick) internal pure returns (uint256) {
+        uint256 a = TickMath.getSqrtPriceAtTick(tick);
+        uint256 b = TickMath.getSqrtPriceAtTick(tick + SPACING);
+        return amount * a / 2 ** 96 * b / 2 ** 96;
+    }
+}
+
+contract PoolOrdersTest is PoolBase {
+    function setUp() public virtual {
+        _deploy(_eth());
+    }
+
+    function _eth() internal pure virtual returns (bool) {
+        return false;
+    }
+
+    function test_sellFillsInTheSwapThatCrossesIt() public {
+        (uint256 id, uint256 paid) = _place(ana, 100, true, 1e18);
+        assertApproxEqAbs(paid, 1e18, 10);
+        assertLe(paid, 1e18);
+        _moveTo(105); // inside
+        assertFalse(orders.getBatch(id).filled);
+        _moveTo(110); // through
+        PoolOrders.Batch memory b = orders.getBatch(id);
+        assertTrue(b.filled);
+        assertApproxEqRel(b.proceeds, _worth(paid, 100), 1e6); // within 1e-12
+
+        uint256 had = t1.balanceOf(ana);
+        (uint256 amount0, uint256 amount1) = orders.claim(id, ana); // by anyone
+        assertEq(amount0, 0);
+        assertEq(t1.balanceOf(ana) - had, amount1);
+        // It earned the pool's 0.05% on what it sold.
+        assertApproxEqRel(amount1 - b.proceeds, uint256(b.proceeds) * FEE / (1e6 - FEE), 1e12);
+        vm.expectRevert(PoolOrders.NoOrder.selector);
+        orders.claim(id, ana);
+    }
+
+    function test_buyFillsAsThePriceFalls() public {
+        (uint256 id, uint256 paid) = _place(ana, -100, false, 1e18);
+        _moveTo(-95);
+        assertFalse(orders.getBatch(id).filled);
+        _moveTo(-101);
+        PoolOrders.Batch memory b = orders.getBatch(id);
+        assertTrue(b.filled);
+        assertApproxEqRel(_worth(b.proceeds, -100), paid, 1e6);
+        (uint256 amount0, uint256 amount1) = _cancel(ana, id); // cancelling a filled order pays it
+        assertGt(amount0, b.proceeds);
+        assertEq(amount1, 0);
+    }
+
+    /// @dev Swapping exactly to the lower end leaves the pool's tick one below it, and the order all sold.
+    function test_boundaries() public {
+        (uint256 up,) = _place(ana, 100, true, 1e18);
+        _moveTo(109);
+        assertFalse(orders.getBatch(up).filled);
+        _moveTo(110);
+        assertTrue(orders.getBatch(up).filled);
+
+        (uint256 down,) = _place(ana, 50, false, 1e18);
+        _moveTo(51);
+        assertFalse(orders.getBatch(down).filled);
+        _moveTo(50);
+        assertEq(_tick(), 49);
+        assertTrue(orders.getBatch(down).filled);
+    }
+
+    /// @dev The pool's tick is already the range's lower end, but some of the order is still to fill.
+    function test_justInsideTheLastTickIsNotFilled() public {
+        (uint256 id,) = _place(ana, -100, false, 1e18);
+        _moveToPrice(TickMath.getSqrtPriceAtTick(-100) + 1e24);
+        assertEq(_tick(), -100);
+        assertFalse(orders.getBatch(id).filled);
+        (uint256 amount0, uint256 amount1) = _cancel(ana, id);
+        assertGt(amount0, 0.9e18);
+        assertGt(amount1, 1e15);
+    }
+
+    function test_comingBackDoesNotUndoAFill() public {
+        (uint256 id,) = _place(ana, 100, true, 1e18);
+        _moveTo(120);
+        uint256 proceeds = orders.getBatch(id).proceeds;
+        _moveTo(0);
+        _moveTo(120);
+        (uint256 amount0, uint256 amount1) = orders.claim(id, ana);
+        assertEq(amount0, 0);
+        assertGe(amount1, proceeds);
+    }
+
+    /// @dev The risk of waiting as liquidity: a price that turns inside the range sells nothing, but still pays fees.
+    function test_turningBackInsideTheRangeKeepsOnlyFees() public {
+        (uint256 id, uint256 paid) = _place(ana, 100, true, 1e18);
+        _moveTo(108);
+        _moveTo(50);
+        assertFalse(orders.getBatch(id).filled);
+        (uint256 amount0, uint256 amount1) = _cancel(ana, id);
+        assertGt(amount0, paid); // fees from the way down
+        assertGt(amount1, 0); // and from the way up
+        assertLt(amount1, 1e15);
+    }
+
+    function test_cancelInsideTheRangeReturnsBoth() public {
+        (uint256 id, uint256 paid) = _place(ana, 100, true, 1e18);
+        _moveTo(105);
+        (uint256 amount0, uint256 amount1) = _cancel(ana, id);
+        assertGt(amount0, paid / 3);
+        assertGt(amount1, paid / 3);
+        assertApproxEqRel(amount0 + amount1, paid, 0.02e18);
+        _moveTo(110);
+        (bool found,) = orders.nearest(pool, true, SPACING);
+        assertFalse(found);
+    }
+
+    function test_cancelBeforeThePriceArrivesReturnsTheDeposit() public {
+        (uint256 id, uint256 paid) = _place(ana, 100, true, 1e18);
+        (uint256 amount0, uint256 amount1) = _cancel(ana, id);
+        assertApproxEqAbs(amount0, paid, 2);
+        assertLe(amount0, paid);
+        assertEq(amount1, 0);
+    }
+
+    function test_ordersShareByAmount() public {
+        (uint256 id,) = _place(ana, 100, true, 3e18);
+        (uint256 same,) = _place(ben, 100, true, 1e18);
+        assertEq(id, same);
+        _moveTo(110);
+        (, uint256 a) = _cancel(ana, id);
+        (, uint256 b) = _cancel(ben, id);
+        assertApproxEqRel(a, 3 * b, 1e6);
+    }
+
+    /// @dev Fees earned before someone joins stay with those who were there.
+    function test_joiningLateEarnsNoEarlierFees() public {
+        (uint256 id, uint256 paid) = _place(ana, 100, true, 1e18);
+        _moveTo(108);
+        _moveTo(50);
+        _place(ben, 100, true, 1e18);
+        (uint256 b0, uint256 b1) = _cancel(ben, id);
+        assertLe(b0, 1e18);
+        assertEq(b1, 0);
+        (uint256 a0, uint256 a1) = _cancel(ana, id);
+        assertGt(a0, paid);
+        assertGt(a1, 0);
+    }
+
+    function test_addingToAnOrderKeepsItsFees() public {
+        (uint256 id, uint256 first) = _place(ana, 100, true, 1e18);
+        _moveTo(108);
+        _moveTo(50);
+        (, uint256 second) = _place(ana, 100, true, 5e18);
+        (uint256 a0, uint256 a1) = _cancel(ana, id);
+        assertGt(a0, first + second);
+        assertGt(a1, 0);
+    }
+
+    function test_bothSidesCanWaitAtOneRange() public {
+        (uint256 sell,) = _place(ana, 100, true, 1e18);
+        _moveTo(109);
+        _moveTo(100); // tick 99: the sell order is whole again
+        assertEq(_tick(), 99);
+        _moveTo(109);
+        (uint256 buyBelow,) = _place(ben, 90, false, 1e18);
+        _moveTo(110);
+        assertTrue(orders.getBatch(sell).filled);
+        (uint256 buy,) = _place(ben, 100, false, 1e18); // the range the sell order was at
+        _moveTo(95);
+        assertTrue(orders.getBatch(buy).filled);
+        assertFalse(orders.getBatch(buyBelow).filled);
+        _moveTo(90);
+        assertTrue(orders.getBatch(buyBelow).filled);
+    }
+
+    function test_aSwapClearsAtMostMaxRangesAndAnyoneCanFinish() public {
+        uint256 max = orders.MAX_RANGES();
+        uint256[] memory ids = new uint256[](max + 3);
+        for (uint256 i; i < ids.length; ++i) {
+            (ids[i],) = _place(ana, int24(100 + 10 * int256(i)), true, 1e18);
+        }
+        _moveTo(500);
+        for (uint256 i; i < ids.length; ++i) {
+            assertEq(orders.getBatch(ids[i]).filled, i < max, "nearest first");
+        }
+        vm.prank(ben);
+        assertEq(orders.clear(key, 2), 2);
+        assertEq(orders.clear(key, 100), 1);
+        assertEq(orders.clear(key, 100), 0);
+        for (uint256 i; i < ids.length; ++i) {
+            (uint256 amount0, uint256 amount1) = orders.claim(ids[i], ana);
+            assertEq(amount0, 0);
+            assertGt(amount1, 1e18);
+        }
+    }
+
+    /// @dev The cost of the cap: a range left over is undone if the price returns first. The order stays valid.
+    function test_aRangeLeftOverIsUndoneIfThePriceReturnsFirst() public {
+        uint256 max = orders.MAX_RANGES();
+        uint256 last;
+        for (uint256 i; i <= max; ++i) {
+            (last,) = _place(ana, int24(100 + 10 * int256(i)), true, 1e18);
+        }
+        _moveTo(500);
+        _moveTo(0);
+        assertFalse(orders.getBatch(last).filled);
+        assertEq(orders.clear(key, 100), 0);
+        _moveTo(500);
+        assertTrue(orders.getBatch(last).filled);
+    }
+
+    function test_theNextSwapFinishesTheRest() public {
+        uint256 max = orders.MAX_RANGES();
+        uint256 last;
+        for (uint256 i; i <= max; ++i) {
+            (last,) = _place(ana, int24(100 + 10 * int256(i)), true, 1e18);
+        }
+        _moveTo(500);
+        assertFalse(orders.getBatch(last).filled);
+        _moveTo(499);
+        assertTrue(orders.getBatch(last).filled);
+    }
+
+    function test_refusesWhatThePriceHasReached() public {
+        _moveTo(5);
+        _refuses(0, true, PoolOrders.PriceAlreadyThere.selector); // inside
+        _refuses(0, false, PoolOrders.PriceAlreadyThere.selector);
+        _refuses(-10, true, PoolOrders.PriceAlreadyThere.selector); // past
+        _refuses(10, false, PoolOrders.PriceAlreadyThere.selector);
+        _refuses(15, true, PoolOrders.MisalignedTick.selector);
+        _place(ana, 10, true, 1e18); // the closest on each side
+        _place(ana, -10, false, 1e18);
+        PoolKey memory other = key;
+        other.hooks = IHooks(address(0));
+        vm.expectRevert(PoolOrders.WrongPool.selector);
+        orders.place(other, 10, true, 1e18);
+        vm.expectRevert(PoolOrders.WrongPool.selector);
+        orders.clear(other, 1);
+    }
+
+    function _refuses(int24 tick, bool zeroForOne, bytes4 why) internal {
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? 1e18 : 0;
+        vm.prank(ana);
+        vm.expectRevert(why);
+        orders.place{value: value}(key, tick, zeroForOne, 1e18);
+    }
+
+    function test_minimumOnWhatIsPaidAndWhatIsAsked() public {
+        _tooSmall(10, true, MIN * 99 / 100); // a seller asks for this much
+        _place(ana, 10, true, MIN);
+        _tooSmall(-20, false, MIN - 1); // a buyer pays it
+        _place(ana, -20, false, MIN);
+        _moveTo(20_010); // a price of about 7.4: less of currency0 is enough, and as much of currency1
+        _place(ana, 20_020, true, MIN / 7);
+        _tooSmall(19_990, false, MIN - 1);
+    }
+
+    function test_onlyUsdcPools() public {
+        (Token a, Token b) = (new Token(18), new Token(18));
+        if (address(a) > address(b)) (a, b) = (b, a);
+        PoolKey memory other =
+            PoolKey(Currency.wrap(address(a)), Currency.wrap(address(b)), FEE, SPACING, IHooks(address(orders)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(orders),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(PoolOrders.NotUsdcPool.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        pm.initialize(other, 2 ** 96);
+        // So there is no pool to place an order in.
+        vm.expectRevert(Pool.PoolNotInitialized.selector);
+        orders.place(other, 10, true, 1e18);
+        vm.expectRevert(PoolOrders.NotPoolManager.selector);
+        orders.beforeInitialize(address(this), key, 0);
+        // Any other pair with it is fine.
+        other = _pairWithUsdc(address(a));
+        pm.initialize(other, 2 ** 96);
+    }
+
+    function _pairWithUsdc(address token) internal view returns (PoolKey memory) {
+        (Currency a, Currency b) = (Currency.wrap(token), orders.usdc());
+        if (!(a < b)) (a, b) = (b, a);
+        return PoolKey(a, b, FEE, SPACING, IHooks(address(orders)));
+    }
+
+    function test_theWholeOrderCountsNotTheBatch() public {
+        (uint256 id,) = _place(ana, 100, true, 1e18);
+        _tooSmall(100, true, 1000); // ben's, however large the batch is
+        _place(ana, 100, true, 1000); // but ana can add a little to their own
+        _cancel(ana, id);
+        vm.prank(ana);
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector); // gone, so it no longer counts
+        orders.place{value: _eth() ? 1000 : 0}(key, 100, true, 1000);
+    }
+
+    function _tooSmall(int24 tick, bool zeroForOne, uint256 amount) internal {
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
+        vm.prank(ben);
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        orders.place{value: value}(key, tick, zeroForOne, amount);
+    }
+
+    function test_noMinimumStillNeedsToAskForSomething() public {
+        address at = address(uint160(uint256(0x93) << 152) | FLAGS);
+        deployCodeTo("PoolOrders.sol:PoolOrders", abi.encode(pm, key.currency1, 0), at);
+        key.hooks = IHooks(at);
+        pm.initialize(key, TickMath.getSqrtPriceAtTick(200_000)); // one of currency1 is almost none of currency0
+        vm.startPrank(ana);
+        t1.approve(at, type(uint256).max);
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        PoolOrders(at).place(key, 199_980, false, 1e6);
+        PoolOrders(at).place(key, 199_980, false, 1e10);
+        vm.stopPrank();
+    }
+
+    /// @dev One minimum covers buyers and sellers of ETH at about $3,000, with no price feed.
+    function test_tenUsdcMinimum() public {
+        Token usdc = new Token(6);
+        PoolOrders o = _tenUsdc(usdc, 0x94);
+        key = PoolKey(Currency.wrap(address(0)), Currency.wrap(address(usdc)), FEE, SPACING, IHooks(address(o)));
+        pm.initialize(key, TickMath.getSqrtPriceAtTick(-196_255));
+        vm.startPrank(ana);
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        o.place(key, -196_270, false, 9.99e6);
+        o.place(key, -196_270, false, 10e6); // exactly 10 USDC is enough
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        o.place{value: 0.0033e18}(key, -196_250, true, 0.0033e18); // about $9.90 of ETH
+        o.place{value: 0.0034e18}(key, -196_250, true, 0.0034e18); // about $10.20
+        vm.stopPrank();
+    }
+
+    /// @dev The same with USDC as currency0, which a token's address decides.
+    function test_tenUsdcMinimumAsCurrency0() public {
+        (Token usdc, Token weth) = (new Token(6), new Token(18));
+        while (address(weth) < address(usdc)) weth = new Token(18);
+        PoolOrders o = _tenUsdc(usdc, 0x95);
+        key = PoolKey(Currency.wrap(address(usdc)), Currency.wrap(address(weth)), FEE, SPACING, IHooks(address(o)));
+        pm.initialize(key, TickMath.getSqrtPriceAtTick(196_255));
+        weth.mint(ana, 1e18);
+        vm.startPrank(ana);
+        weth.approve(address(o), type(uint256).max);
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        o.place(key, 196_260, true, 9.99e6);
+        o.place(key, 196_260, true, 10e6);
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        o.place(key, 196_240, false, 0.0033e18);
+        o.place(key, 196_240, false, 0.0034e18);
+        vm.stopPrank();
+    }
+
+    function _tenUsdc(Token usdc, uint256 prefix) internal returns (PoolOrders) {
+        address at = address(uint160(prefix << 152) | FLAGS);
+        deployCodeTo("PoolOrders.sol:PoolOrders", abi.encode(pm, usdc, 10e6), at);
+        usdc.mint(ana, 1e12);
+        vm.prank(ana);
+        usdc.approve(at, type(uint256).max);
+        return PoolOrders(at);
+    }
+
+    /// @dev What it costs to make a swap clear one more range, against what that costs the swap.
+    function test_spamGas() public {
+        uint256 value = _eth() ? MIN : 0;
+        vm.startPrank(ana);
+        orders.place{value: value}(key, 100, true, MIN);
+        vm.cool(address(orders));
+        vm.cool(address(pm));
+        uint256 used = gasleft();
+        orders.place{value: value}(key, 110, true, MIN);
+        emit log_named_uint("placing in an empty range", used - gasleft());
+        vm.stopPrank();
+    }
+
+    function test_onlyOwnersAndThePoolManager() public {
+        (uint256 id,) = _place(ana, 100, true, 1e18);
+        vm.prank(ben);
+        vm.expectRevert(PoolOrders.NoOrder.selector);
+        orders.cancel(id, false);
+        vm.expectRevert(PoolOrders.NotFilled.selector); // so nobody can cancel for someone else
+        orders.claim(id, ana);
+        vm.expectRevert(PoolOrders.NotPoolManager.selector);
+        orders.unlockCallback("");
+        vm.expectRevert(PoolOrders.OrderTooSmall.selector);
+        vm.prank(ana);
+        orders.place(key, -100, false, 0);
+    }
+
+    /// @dev A token that won't pay the owner can't trap a filled order.
+    function test_cancelAsClaims() public {
+        (uint256 id,) = _place(ana, 100, true, 1e18);
+        _moveTo(110);
+        vm.mockCallRevert(address(t1), abi.encodeWithSelector(t1.transfer.selector, ana), "blocked");
+        vm.expectRevert();
+        orders.claim(id, ana);
+        vm.prank(ana);
+        (, uint256 amount1) = orders.cancel(id, true);
+        assertEq(pm.balanceOf(ana, key.currency1.toId()), amount1);
+    }
+
+    function test_tokensThatTakeAFeeAreRefused() public {
+        t1.setTransferFee(100);
+        vm.prank(ana);
+        vm.expectRevert(PoolOrders.WrongAmountArrived.selector);
+        orders.place(key, -100, false, 1e18);
+    }
+
+    function testFuzz_neverTakesMoreThanAsked(int24 at, bool zeroForOne, uint96 amount) public {
+        int24 tick = int24(bound(at, 1, 80_000)) * SPACING;
+        if (!zeroForOne) tick = -tick;
+        amount = uint96(bound(amount, 1, 1e27));
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
+        uint256 had = key.currency0.balanceOf(ana) + key.currency1.balanceOf(ana);
+        vm.prank(ana);
+        try orders.place{value: value}(key, tick, zeroForOne, amount) returns (uint256, uint256 paid) {
+            assertLe(paid, amount);
+            (bool found, int24 near) = orders.nearest(pool, zeroForOne, SPACING);
+            assertTrue(found);
+            assertEq(near, tick);
+            assertEq(had - key.currency0.balanceOf(ana) - key.currency1.balanceOf(ana), paid);
+        } catch (bytes memory why) {
+            // Huge amounts at extreme prices need more liquidity than fits in a tick, or in 128 bits.
+            assertTrue(
+                bytes4(why) == PoolOrders.OrderTooSmall.selector || bytes4(why) == Pool.TickLiquidityOverflow.selector
+                    || bytes4(why) == SafeCast.SafeCastOverflow.selector
+            );
+            assertEq(key.currency0.balanceOf(ana) + key.currency1.balanceOf(ana), had);
+        }
+    }
+
+    function test_swapCostDoesNotGrowWithOrders() public {
+        uint256[3] memory sizes = [uint256(1), 10, 100];
+        uint256[3] memory gas;
+        for (uint256 i; i < 3; ++i) {
+            int24 tick = int24(100 + 100 * int256(i));
+            for (uint256 j; j < sizes[i]; ++j) {
+                address who = address(uint160(0xbeef00 + j));
+                if (i == 2) _fund(who);
+                _place(i == 2 ? who : ana, tick, true, 1e18);
+            }
+            _moveTo(tick - 5);
+            gas[i] = _swapGas(tick + 15);
+            emit log_named_uint(string.concat("swap through one range, orders = ", vm.toString(sizes[i])), gas[i]);
+        }
+        assertApproxEqAbs(gas[2], gas[1], 3_000);
+    }
+
+    function test_swapGas() public {
+        _moveTo(5);
+        emit log_named_uint("swap, no orders anywhere", _swapGas(95));
+        for (uint256 n = 1; n <= 8; n *= 2) {
+            int24 from = _tick();
+            int24 base = (from / 10 + 1) * 10;
+            for (uint256 i; i < n; ++i) {
+                _place(ana, base + 10 * int24(int256(i)), true, 1e18);
+            }
+            emit log_named_uint(
+                string.concat("swap clearing ranges = ", vm.toString(n)), _swapGas(base + 10 * int24(int256(n)) + 5)
+            );
+        }
+    }
+
+    function _swapGas(int24 to) internal returns (uint256 used) {
+        vm.cool(address(orders));
+        vm.cool(address(pm));
+        used = gasleft();
+        _moveTo(to);
+        used -= gasleft();
+    }
+}
+
+contract PoolOrdersEthTest is PoolOrdersTest {
+    function _eth() internal pure override returns (bool) {
+        return true;
+    }
+
+    function test_ethIsRefunded() public {
+        uint256 had = ana.balance;
+        (, uint256 paid) = _place(ana, 100, true, 1e18 + 7);
+        assertEq(had - ana.balance, paid);
+        assertEq(address(orders).balance, 0);
+        vm.prank(ana);
+        vm.expectRevert(PoolOrders.WrongValue.selector);
+        orders.place{value: 1}(key, 100, true, 2);
+        vm.prank(ana);
+        vm.expectRevert(PoolOrders.WrongValue.selector);
+        orders.place{value: 1}(key, -100, false, 1);
+    }
+}
+
+/// @notice Random orders, cancels, claims and swaps.
+contract PoolHandler is PoolBase {
+    address[3] who;
+    uint256 public fills;
+    uint256 public cancels;
+    uint256 public capped;
+    uint256 public refused;
+
+    constructor(bool eth) {
+        _deploy(eth);
+        who = [ana, ben, makeAddr("third")];
+        _fund(who[2]);
+    }
+
+    function place(uint256 w, int256 at, bool zeroForOne, uint256 amount) external {
+        int24 base = (_tick() / SPACING) * SPACING;
+        int24 off = int24(bound(at, 2, 20)) * SPACING;
+        // Of every size, and often close to the minimum.
+        amount = bound(amount >> 8, 1, 9.99e12) * 10 ** (amount % 9);
+        address by = who[w % 3];
+        int24 tick = zeroForOne ? base + off : base - off;
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
+        vm.prank(by);
+        try orders.place{value: value}(key, tick, zeroForOne, amount) {}
+        catch (bytes memory why) {
+            assertEq(bytes4(why), PoolOrders.OrderTooSmall.selector);
+            assertLt(amount, 2.2e12, "refused a large enough order"); // prices here are within 6% of 1
+            ++refused;
+        }
+        check();
+    }
+
+    function move(int256 to, uint256 past) external {
+        uint256 before = _filled();
+        int24 tick = int24(bound(to, -300, 300));
+        if (past % 2 == 0) tick = tick / SPACING * SPACING; // the ends of ranges, half the time
+        uint160 at = TickMath.getSqrtPriceAtTick(tick);
+        // On the tick, or anywhere up to the next one.
+        if (past % 3 != 0) at += uint160(past % (TickMath.getSqrtPriceAtTick(tick + 1) - at));
+        _moveToPrice(at);
+        uint256 now_ = _filled() - before;
+        fills += now_;
+        if (now_ == orders.MAX_RANGES()) ++capped;
+        else assertEq(check(), 0, "a swap left a crossed order");
+    }
+
+    function _filled() internal view returns (uint256 n) {
+        for (uint256 id = 1; id <= orders.lastBatch(); ++id) {
+            if (orders.getBatch(id).filled) ++n;
+        }
+    }
+
+    function clear(uint256 max) external {
+        uint256 crossed = check();
+        uint256 cleared = orders.clear(key, max % 5);
+        assertEq(cleared, crossed < max % 5 ? crossed : max % 5, "cleared");
+        assertEq(check(), crossed - cleared, "left to clear");
+    }
+
+    function close(uint256 w, uint256 i, bool byClaim) external {
+        if (orders.lastBatch() == 0) return;
+        _closeOne(1 + i % orders.lastBatch(), who[w % 3], byClaim);
+        check();
+    }
+
+    function _closeOne(uint256 id, address by, bool byClaim) internal {
+        uint128 mine = orders.liquidityOf(id, by);
+        if (mine == 0) return;
+        PoolOrders.Batch memory b = orders.getBatch(id);
+        uint256 had0 = key.currency0.balanceOf(by);
+        uint256 had1 = key.currency1.balanceOf(by);
+        uint256 a0;
+        uint256 a1;
+        if (b.filled && byClaim) (a0, a1) = orders.claim(id, by);
+        else (a0, a1) = _cancel(by, id);
+        assertEq(key.currency0.balanceOf(by) - had0, a0, "paid 0");
+        assertEq(key.currency1.balanceOf(by) - had1, a1, "paid 1");
+        if (b.filled) {
+            uint256 share = uint256(b.proceeds) * mine / b.liquidity;
+            assertGe(b.zeroForOne ? a1 : a0, share, "share of proceeds");
+        } else {
+            ++cancels;
+        }
+        assertEq(orders.liquidityOf(id, by), 0);
+    }
+
+    /// @dev Compared with every batch ever made: shares add up, open ones are findable, nothing crossed is forgotten.
+    /// @return crossed Open batches the price is past. Only a swap past `MAX_RANGES` may leave any.
+    function check() public view returns (uint256 crossed) {
+        int24 tick = _tick();
+        (bool foundUp, int24 up) = orders.nearest(pool, true, SPACING);
+        (bool foundDown, int24 down) = orders.nearest(pool, false, SPACING);
+        bool anyUp;
+        bool anyDown;
+        for (uint256 id = 1; id <= orders.lastBatch(); ++id) {
+            PoolOrders.Batch memory b = orders.getBatch(id);
+            uint256 sum;
+            for (uint256 i; i < 3; ++i) {
+                uint128 one = orders.liquidityOf(id, who[i]);
+                sum += one;
+                if (one == 0) continue;
+                (, uint256 amount1) = _amounts(one, b.tick);
+                assertGe(amount1, MIN, "under the minimum");
+            }
+            if (b.filled) {
+                assertLe(sum, b.liquidity, "filled shares");
+                continue;
+            }
+            assertEq(sum, b.liquidity, "open shares");
+            if (b.liquidity == 0) continue;
+            assertEq(orders.openBatch(pool, b.zeroForOne, b.tick), id, "findable");
+            bytes32 position = keccak256(
+                abi.encodePacked(address(orders), b.tick, b.tick + SPACING, bytes32(uint256(b.zeroForOne ? 1 : 0)))
+            );
+            assertEq(StateLibrary.getPositionLiquidity(pm, pool, position), b.liquidity, "in the pool");
+            if (b.zeroForOne) {
+                anyUp = true;
+                assertTrue(foundUp && up <= b.tick, "nearest above");
+                if (tick >= b.tick + SPACING) ++crossed;
+            } else {
+                anyDown = true;
+                assertTrue(foundDown && down >= b.tick, "nearest below");
+                if (tick < b.tick) ++crossed;
+            }
+        }
+        assertEq(foundUp, anyUp, "none above");
+        assertEq(foundDown, anyDown, "none below");
+        assertEq(address(orders).balance, 0);
+        assertEq(t0.balanceOf(address(orders)) + t1.balanceOf(address(orders)), 0);
+    }
+
+    /// @dev Everyone can always leave, in any order, and only rounding dust is left behind.
+    function exitAll() external {
+        uint256 n = orders.lastBatch();
+        for (uint256 id = n; id != 0; --id) {
+            for (uint256 i; i < 3; ++i) {
+                _closeOne(id, who[(i + id) % 3], i == 1);
+            }
+        }
+        check();
+        assertLe(_held(key.currency0), 10 * n + 100, "dust 0");
+        assertLe(_held(key.currency1), 10 * n + 100, "dust 1");
+    }
+}
+
+/// @dev Its tokens call it as they move, and it then swaps through its own order, paying in claims.
+contract SwappingOwner {
+    PoolManager immutable PM;
+    PoolOrders immutable ORDERS;
+    PoolKey key;
+    uint160 public target;
+    uint256 public swaps;
+
+    constructor(PoolManager pm, PoolOrders orders, PoolKey memory k) {
+        (PM, ORDERS, key) = (pm, orders, k);
+        Token(Currency.unwrap(k.currency0)).approve(address(orders), type(uint256).max);
+    }
+
+    function place(int24 tick, uint256 amount) external returns (uint256 id) {
+        (id,) = ORDERS.place(key, tick, true, amount);
+    }
+
+    function arm(uint160 to) external {
+        target = to;
+    }
+
+    function cancel(uint256 id) external returns (uint256, uint256) {
+        return ORDERS.cancel(id, false);
+    }
+
+    function onTokenMove() external {
+        if (target == 0 || !StateHelper.unlocked(PM)) return;
+        uint160 to = target;
+        target = 0;
+        ++swaps;
+        BalanceDelta d = PM.swap(key, SwapParams(false, -1e24, to), "");
+        PM.burn(address(this), key.currency1.toId(), uint128(-d.amount1()));
+        PM.mint(address(this), key.currency0.toId(), uint128(d.amount0()));
+        // Another action can't start inside this one.
+        try ORDERS.place(key, 1000, true, 1) {
+            revert("nested");
+        } catch {}
+        try ORDERS.clear(key, 8) {
+            revert("nested");
+        } catch {}
+    }
+}
+
+library StateHelper {
+    using TransientStateLibrary for PoolManager;
+
+    function unlocked(PoolManager pm) internal view returns (bool) {
+        return pm.isUnlocked();
+    }
+}
+
+contract PoolOrdersReentrancyTest is PoolBase {
+    function setUp() public {
+        _deploy(false);
+    }
+
+    function test_swappingThroughAnOrderWhileItIsPaidFor() public {
+        _swapDuring(true);
+    }
+
+    function test_swappingThroughAnOrderWhileAnotherIsPaidOut() public {
+        _swapDuring(false);
+    }
+
+    function _swapDuring(bool placing) internal {
+        SwappingOwner owner = new SwappingOwner(pm, orders, key);
+        t0.mint(address(owner), 1e24);
+        ClaimsMinter minter = new ClaimsMinter(pm);
+        minter.mint(address(owner), key.currency1, 1e24);
+        (uint256 id,) = _place(ana, 100, true, 1e18);
+        uint256 far = owner.place(200, 1e18);
+        t0.setHook(address(owner));
+        owner.arm(TickMath.getSqrtPriceAtTick(150));
+        if (placing) assertEq(owner.place(100, 1e18), id);
+        else owner.cancel(far);
+        assertEq(owner.swaps(), 1);
+        t0.setHook(address(0));
+
+        assertTrue(orders.getBatch(id).filled);
+        (, uint256 a) = orders.claim(id, ana);
+        assertGt(a, 1e18);
+        if (placing) {
+            (, uint256 b) = owner.cancel(id);
+            assertApproxEqAbs(a, b, 2);
+            owner.cancel(far);
+        }
+        assertLe(_held(key.currency0) + _held(key.currency1), 100);
+    }
+}
+
+contract PoolOrdersInvariants is Test {
+    PoolHandler h;
+
+    function _eth() internal pure virtual returns (bool) {
+        return false;
+    }
+
+    function setUp() public {
+        h = new PoolHandler(_eth());
+        targetContract(address(h));
+        bytes4[] memory f = new bytes4[](6);
+        (f[0], f[1], f[2]) = (h.place.selector, h.place.selector, h.move.selector);
+        (f[3], f[4], f[5]) = (h.move.selector, h.close.selector, h.clear.selector);
+        targetSelector(FuzzSelector(address(h), f));
+    }
+
+    function invariant_everyoneCanLeave() public view {
+        h.check();
+    }
+
+    function afterInvariant() public {
+        h.exitAll();
+    }
+}
+
+contract PoolOrdersEthInvariants is PoolOrdersInvariants {
+    function _eth() internal pure override returns (bool) {
+        return true;
+    }
+}
