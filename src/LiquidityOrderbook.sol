@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {IHooks} from "v4-core/interfaces/IHooks.sol";
+import {IPoolManager, ModifyLiquidityParams, SwapParams} from "v4-core/interfaces/IPoolManager.sol";
+import {IUnlockCallback} from "v4-core/interfaces/callback/IUnlockCallback.sol";
+import {BitMath} from "v4-core/libraries/BitMath.sol";
+import {FixedPoint96} from "v4-core/libraries/FixedPoint96.sol";
+import {FixedPoint128} from "v4-core/libraries/FixedPoint128.sol";
+import {FullMath} from "v4-core/libraries/FullMath.sol";
+import {Hooks} from "v4-core/libraries/Hooks.sol";
+import {SafeCast} from "v4-core/libraries/SafeCast.sol";
+import {SqrtPriceMath} from "v4-core/libraries/SqrtPriceMath.sol";
+import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
+import {TickMath} from "v4-core/libraries/TickMath.sol";
+import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
+import {Currency} from "v4-core/types/Currency.sol";
+import {PoolId} from "v4-core/types/PoolId.sol";
+import {PoolKey} from "v4-core/types/PoolKey.sol";
+
+/// @title LiquidityOrderbook
+/// @notice PROTOTYPE. Limit orders that wait as Uniswap v4 liquidity and earn LP fees. An order is liquidity in one tick
+///         range the price has not reached. When a swap takes the price all the way through, this hook removes the
+///         liquidity in that same swap, so the price coming back can't undo the fill.
+///
+///         These orders are apart from the order book in `AsyncSwap`: they trade with pool swaps, not with its orders.
+///
+/// @dev The hook owns the liquidity. Orders at the same range and side share one position, a batch, and split its proceeds
+///      and fees by liquidity. A swap therefore pays per range it crosses, not per order.
+///
+///      Whether a batch is crossed depends only on the current tick, so there is no last tick to keep: the hook looks at
+///      the nearest batch on each side until one is not crossed.
+contract LiquidityOrderbook is IUnlockCallback {
+    using SafeCast for uint256;
+    using SafeERC20 for IERC20;
+    using StateLibrary for IPoolManager;
+
+    /// @notice The most ranges one swap clears. Anyone can clear the rest with `clear`, and the next swap also does.
+    uint256 public constant MAX_RANGES = 8;
+
+    struct Batch {
+        PoolKey key;
+        int24 tick; // the lower end of the range, which is one tick spacing wide
+        bool zeroForOne; // sells currency0 as the price rises, or currency1 as it falls
+        bool filled;
+        uint128 liquidity; // stays as it was at the fill, so shares don't depend on who claims first
+        uint128 proceeds; // of the output currency, once filled
+        uint256 feeGrowth0; // fees per unit of liquidity, times 2^128. Wraps, as in Uniswap
+        uint256 feeGrowth1;
+    }
+
+    struct Position {
+        uint128 liquidity;
+        uint256 feeGrowth0; // what the batch's was when `owed0` was last brought up to date
+        uint256 feeGrowth1;
+        uint256 owed0;
+        uint256 owed1;
+    }
+
+    enum Action {
+        Place,
+        Close,
+        Clear
+    }
+
+    IPoolManager public immutable poolManager;
+    /// @notice Every pool trades this token, so one minimum in it covers them all.
+    Currency public immutable usdc;
+    /// @notice The least USDC an order can pay or ask for. It makes filling many ranges with tiny orders, to make swaps
+    ///         cost more, tie up real money.
+    uint256 public immutable minimum;
+
+    uint256 public lastBatch;
+    mapping(uint256 batch => Batch) private _batches;
+    mapping(uint256 batch => mapping(address owner => Position)) private _positions;
+    /// @dev The open batch at a range.
+    mapping(PoolId => mapping(bool zeroForOne => mapping(int24 tick => uint256 batch))) public openBatch;
+    /// @dev Ranges with an open batch, as a 256-ary tree of bitmaps. A lower slot is reached sooner.
+    mapping(PoolId => mapping(bool zeroForOne => mapping(uint256 word => uint256))) private _ranges;
+
+    event OrderPlaced(uint256 indexed batch, address indexed owner, uint128 liquidity, uint256 paid);
+    event BatchOpened(uint256 indexed batch, PoolId indexed pool, int24 tick, bool zeroForOne);
+    event BatchFilled(uint256 indexed batch, uint256 proceeds);
+    /// @notice An order was paid out, filled or not. Amounts include fees.
+    event OrderClosed(uint256 indexed batch, address indexed owner, uint256 amount0, uint256 amount1);
+
+    error WrongPool();
+    error NotUsdcPool();
+    error MisalignedTick();
+    error PriceAlreadyThere();
+    error OrderTooSmall();
+    error WrongValue();
+    error WrongAmountArrived();
+    error RefundFailed();
+    error NoOrder();
+    error NotFilled();
+    error NotPoolManager();
+
+    modifier onlyPoolManager() {
+        if (msg.sender != address(poolManager)) revert NotPoolManager();
+        _;
+    }
+
+    constructor(IPoolManager _poolManager, Currency _usdc, uint256 _minimum) {
+        (poolManager, usdc, minimum) = (_poolManager, _usdc, _minimum);
+        Hooks.Permissions memory permissions;
+        permissions.beforeInitialize = true;
+        permissions.afterSwap = true;
+        Hooks.validateHookPermissions(IHooks(address(this)), permissions);
+    }
+
+    // ------------------------------------------------------------------ makers
+
+    /// @notice Sell up to `amount` as the price crosses from `tick` to one tick spacing above it (currency0), or from
+    ///         there down to `tick` (currency1). The price must not have entered the range yet. The average price is the
+    ///         geometric mean of the two ends, and the LP fees come on top.
+    ///         Your whole order at the range, with what was there before, must be worth at least `minimum` USDC.
+    /// @return batch Identifies the order, with its owner. Placing again at the same range adds to it.
+    /// @return paid What was taken: `amount`, less a little rounding.
+    function place(PoolKey calldata key, int24 tick, bool zeroForOne, uint256 amount)
+        external
+        payable
+        returns (uint256 batch, uint256 paid)
+    {
+        if (address(key.hooks) != address(this)) revert WrongPool();
+        if (tick % key.tickSpacing != 0) revert MisalignedTick();
+        bool isEth = zeroForOne && key.currency0.isAddressZero();
+        if (msg.value != (isEth ? amount : 0)) revert WrongValue();
+        bytes memory result =
+            poolManager.unlock(abi.encode(Action.Place, abi.encode(key, tick, zeroForOne, amount, msg.sender)));
+        (batch, paid) = abi.decode(result, (uint256, uint256));
+        if (msg.value > paid) {
+            (bool ok,) = msg.sender.call{value: msg.value - paid}("");
+            if (!ok) revert RefundFailed();
+        }
+    }
+
+    /// @notice Take your order out, whatever its state: proceeds if it filled, otherwise what it holds now, which is some
+    ///         of each currency if the price is inside the range. Fees are included.
+    /// @param asClaims Receive PoolManager claims instead of tokens. They always arrive, even if a token refuses to pay you.
+    function cancel(uint256 batch, bool asClaims) external returns (uint256 amount0, uint256 amount1) {
+        return _close(batch, msg.sender, asClaims);
+    }
+
+    /// @notice Pay the owner of a filled order. Anyone can call it.
+    function claim(uint256 batch, address owner) external returns (uint256 amount0, uint256 amount1) {
+        if (!_batches[batch].filled) revert NotFilled();
+        return _close(batch, owner, false);
+    }
+
+    /// @notice Finish clearing ranges the price has crossed, if a swap crossed more than `MAX_RANGES`.
+    function clear(PoolKey calldata key, uint256 maxRanges) external returns (uint256 cleared) {
+        if (address(key.hooks) != address(this)) revert WrongPool();
+        return abi.decode(poolManager.unlock(abi.encode(Action.Clear, abi.encode(key, maxRanges))), (uint256));
+    }
+
+    // -------------------------------------------------------------------- hook
+
+    /// @dev Pools without USDC can't be created, so no order can be in one.
+    function beforeInitialize(address, PoolKey calldata key, uint160) external view onlyPoolManager returns (bytes4) {
+        if (!(key.currency0 == usdc || key.currency1 == usdc)) revert NotUsdcPool();
+        return IHooks.beforeInitialize.selector;
+    }
+
+    function afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta, bytes calldata)
+        external
+        onlyPoolManager
+        returns (bytes4, int128)
+    {
+        _clear(key, MAX_RANGES);
+        return (IHooks.afterSwap.selector, 0);
+    }
+
+    // ------------------------------------------------------------------- views
+
+    function getBatch(uint256 batch) external view returns (Batch memory) {
+        return _batches[batch];
+    }
+
+    function liquidityOf(uint256 batch, address owner) external view returns (uint128) {
+        return _positions[batch][owner].liquidity;
+    }
+
+    /// @notice The open batch the price would reach first on one side.
+    function nearest(PoolId pool, bool zeroForOne, int24 tickSpacing) public view returns (bool found, int24 tick) {
+        mapping(uint256 => uint256) storage ranges = _ranges[pool][zeroForOne];
+        uint256 path;
+        for (uint256 depth = 3; depth != 0; --depth) {
+            uint256 word = ranges[depth << 24 | path];
+            if (word == 0) return (false, 0); // only the root can be empty
+            path = path << 8 | BitMath.leastSignificantBit(word);
+        }
+        if (!zeroForOne) path ^= 0xffffff;
+        return (true, (int24(uint24(path)) ^ type(int24).min) * tickSpacing);
+    }
+
+    // --------------------------------------------------------------- internals
+
+    function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
+        (Action action, bytes memory args) = abi.decode(data, (Action, bytes));
+        if (action == Action.Place) {
+            (PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner) =
+                abi.decode(args, (PoolKey, int24, bool, uint256, address));
+            (uint256 batch, uint256 paid) = _place(key, tick, zeroForOne, amount, owner);
+            return abi.encode(batch, paid);
+        }
+        if (action == Action.Clear) {
+            (PoolKey memory key, uint256 maxRanges) = abi.decode(args, (PoolKey, uint256));
+            return abi.encode(_clear(key, maxRanges));
+        }
+        (uint256 id, address to, bool asClaims) = abi.decode(args, (uint256, address, bool));
+        (uint256 amount0, uint256 amount1) = _takeOut(id, to);
+        PoolKey memory k = _batches[id].key;
+        _pay(to, k.currency0, amount0, asClaims);
+        _pay(to, k.currency1, amount1, asClaims);
+        return abi.encode(amount0, amount1);
+    }
+
+    function _place(PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner)
+        private
+        returns (uint256 id, uint256 paid)
+    {
+        PoolId pool = key.toId();
+        (, int24 current,,) = poolManager.getSlot0(pool);
+        if (zeroForOne ? current >= tick : current < tick + key.tickSpacing) revert PriceAlreadyThere();
+        uint128 liquidity = _liquidityFor(tick, tick + key.tickSpacing, zeroForOne, amount);
+        if (liquidity == 0) revert OrderTooSmall();
+
+        id = openBatch[pool][zeroForOne][tick];
+        if (id == 0) {
+            id = ++lastBatch;
+            openBatch[pool][zeroForOne][tick] = id;
+            (_batches[id].key, _batches[id].tick, _batches[id].zeroForOne) = (key, tick, zeroForOne);
+            _mark(pool, zeroForOne, tick / key.tickSpacing);
+            emit BatchOpened(id, pool, tick, zeroForOne);
+        }
+        Batch storage batch = _batches[id];
+        // Fees so far belong to those already in the batch.
+        BalanceDelta principal = _modify(batch, int256(uint256(liquidity)));
+        Position storage position = _positions[id][owner];
+        _accrue(batch, position);
+        batch.liquidity += liquidity;
+        position.liquidity += liquidity;
+        if (!_isLargeEnough(key, tick, zeroForOne, position.liquidity)) revert OrderTooSmall();
+
+        paid = uint256(-int256(zeroForOne ? principal.amount0() : principal.amount1()));
+        emit OrderPlaced(id, owner, liquidity, paid);
+
+        Currency input = zeroForOne ? key.currency0 : key.currency1;
+        poolManager.sync(input);
+        if (input.isAddressZero()) {
+            poolManager.settle{value: paid}();
+        } else {
+            IERC20(Currency.unwrap(input)).safeTransferFrom(owner, address(poolManager), paid);
+            if (poolManager.settle() != paid) revert WrongAmountArrived();
+        }
+    }
+
+    function _close(uint256 batch, address owner, bool asClaims) private returns (uint256, uint256) {
+        if (_positions[batch][owner].liquidity == 0) revert NoOrder();
+        bytes memory result = poolManager.unlock(abi.encode(Action.Close, abi.encode(batch, owner, asClaims)));
+        return abi.decode(result, (uint256, uint256));
+    }
+
+    /// @dev Removes `owner` from a batch. What they are due is then held here as claims.
+    function _takeOut(uint256 id, address owner) private returns (uint256 amount0, uint256 amount1) {
+        Batch storage batch = _batches[id];
+        Position storage position = _positions[id][owner];
+        uint128 liquidity = position.liquidity;
+        if (batch.filled) {
+            uint256 share = FullMath.mulDiv(batch.proceeds, liquidity, batch.liquidity);
+            (amount0, amount1) = batch.zeroForOne ? (uint256(0), share) : (share, uint256(0));
+            _accrue(batch, position);
+        } else {
+            BalanceDelta principal = _modify(batch, -int256(uint256(liquidity)));
+            (amount0, amount1) = (uint128(principal.amount0()), uint128(principal.amount1()));
+            _mint(batch.key, amount0, amount1);
+            _accrue(batch, position);
+            batch.liquidity -= liquidity;
+            if (batch.liquidity == 0) _closeRange(batch);
+        }
+        amount0 += position.owed0;
+        amount1 += position.owed1;
+        delete _positions[id][owner];
+        emit OrderClosed(id, owner, amount0, amount1);
+    }
+
+    /// @dev Fills the batches the price has gone all the way through. Removing them doesn't move the price.
+    function _clear(PoolKey memory key, uint256 maxRanges) private returns (uint256 cleared) {
+        PoolId pool = key.toId();
+        (, int24 current,,) = poolManager.getSlot0(pool);
+        for (uint256 side; side < 2; ++side) {
+            bool zeroForOne = side == 0;
+            while (cleared < maxRanges) {
+                (bool found, int24 tick) = nearest(pool, zeroForOne, key.tickSpacing);
+                if (!found || (zeroForOne ? current < tick + key.tickSpacing : current >= tick)) break;
+                _fill(openBatch[pool][zeroForOne][tick]);
+                ++cleared;
+            }
+        }
+    }
+
+    function _fill(uint256 id) private {
+        Batch storage batch = _batches[id];
+        BalanceDelta principal = _modify(batch, -int256(uint256(batch.liquidity)));
+        (uint256 amount0, uint256 amount1) = (uint128(principal.amount0()), uint128(principal.amount1()));
+        _mint(batch.key, amount0, amount1);
+        batch.proceeds = uint128(batch.zeroForOne ? amount1 : amount0); // there is none of the other
+        batch.filled = true;
+        _closeRange(batch);
+        emit BatchFilled(id, batch.proceeds);
+    }
+
+    /// @dev Changes a batch's liquidity in the pool, and credits the fees it had earned to those in it. Returns the rest of
+    ///      what the pool owes or is owed, which the caller must settle.
+    function _modify(Batch storage batch, int256 change) private returns (BalanceDelta principal) {
+        PoolKey memory key = batch.key;
+        // The two sides can both have a batch at a range, so each has its own position.
+        bytes32 salt = bytes32(uint256(batch.zeroForOne ? 1 : 0));
+        (BalanceDelta delta, BalanceDelta fees) = poolManager.modifyLiquidity(
+            key, ModifyLiquidityParams(batch.tick, batch.tick + key.tickSpacing, change, salt), ""
+        );
+        principal = delta - fees;
+        (uint256 fee0, uint256 fee1) = (uint128(fees.amount0()), uint128(fees.amount1()));
+        _mint(key, fee0, fee1);
+        unchecked {
+            if (fee0 != 0) batch.feeGrowth0 += FullMath.mulDiv(fee0, FixedPoint128.Q128, batch.liquidity);
+            if (fee1 != 0) batch.feeGrowth1 += FullMath.mulDiv(fee1, FixedPoint128.Q128, batch.liquidity);
+        }
+    }
+
+    function _accrue(Batch storage batch, Position storage position) private {
+        (uint256 growth0, uint256 growth1) = (batch.feeGrowth0, batch.feeGrowth1);
+        uint256 liquidity = position.liquidity;
+        unchecked {
+            position.owed0 += FullMath.mulDiv(growth0 - position.feeGrowth0, liquidity, FixedPoint128.Q128);
+            position.owed1 += FullMath.mulDiv(growth1 - position.feeGrowth1, liquidity, FixedPoint128.Q128);
+        }
+        (position.feeGrowth0, position.feeGrowth1) = (growth0, growth1);
+    }
+
+    /// @dev Keeps what the pool owes as claims, so a swap that fills orders never moves their tokens or calls their owners.
+    function _mint(PoolKey memory key, uint256 amount0, uint256 amount1) private {
+        if (amount0 != 0) poolManager.mint(address(this), key.currency0.toId(), amount0);
+        if (amount1 != 0) poolManager.mint(address(this), key.currency1.toId(), amount1);
+    }
+
+    function _pay(address to, Currency currency, uint256 amount, bool asClaims) private {
+        if (amount == 0) return;
+        if (asClaims) {
+            poolManager.transfer(to, currency.toId(), amount);
+        } else {
+            poolManager.burn(address(this), currency.toId(), amount);
+            poolManager.take(currency, to, amount);
+        }
+    }
+
+    /// @dev The USDC the order pays or asks for, before fees, meets the minimum, and it asks for something.
+    function _isLargeEnough(PoolKey memory key, int24 tick, bool zeroForOne, uint128 liquidity)
+        private
+        view
+        returns (bool)
+    {
+        uint160 a = TickMath.getSqrtPriceAtTick(tick);
+        uint160 b = TickMath.getSqrtPriceAtTick(tick + key.tickSpacing);
+        // Rounded as the pool does: up for what it takes, down for what it gives.
+        uint256 amount0 = SqrtPriceMath.getAmount0Delta(a, b, liquidity, zeroForOne);
+        uint256 amount1 = SqrtPriceMath.getAmount1Delta(a, b, liquidity, !zeroForOne);
+        return (zeroForOne ? amount1 : amount0) != 0 && (key.currency0 == usdc ? amount0 : amount1) >= minimum;
+    }
+
+    /// @dev The most liquidity `amount` of one currency buys in a range that needs only that currency.
+    function _liquidityFor(int24 lower, int24 upper, bool zeroForOne, uint256 amount) private pure returns (uint128) {
+        uint256 a = TickMath.getSqrtPriceAtTick(lower);
+        uint256 b = TickMath.getSqrtPriceAtTick(upper);
+        uint256 perUnit = zeroForOne ? FullMath.mulDiv(a, b, FixedPoint96.Q96) : FixedPoint96.Q96;
+        return FullMath.mulDiv(amount, perUnit, b - a).toUint128();
+    }
+
+    function _closeRange(Batch storage batch) private {
+        PoolId pool = batch.key.toId();
+        delete openBatch[pool][batch.zeroForOne][batch.tick];
+        _unmark(pool, batch.zeroForOne, batch.tick / batch.key.tickSpacing);
+    }
+
+    /// @dev Ticks in order, flipped for the side the price reaches from above, so the nearest is the lowest.
+    function _slot(bool zeroForOne, int24 compressed) private pure returns (uint256 slot) {
+        slot = uint24(compressed ^ type(int24).min);
+        if (!zeroForOne) slot ^= 0xffffff;
+    }
+
+    function _mark(PoolId pool, bool zeroForOne, int24 compressed) private {
+        mapping(uint256 => uint256) storage ranges = _ranges[pool][zeroForOne];
+        uint256 path = _slot(zeroForOne, compressed);
+        for (uint256 depth = 1; depth <= 3; ++depth) {
+            uint256 bit = 1 << (path & 0xff);
+            path >>= 8;
+            uint256 word = ranges[depth << 24 | path];
+            ranges[depth << 24 | path] = word | bit;
+            if (word != 0) return;
+        }
+    }
+
+    function _unmark(PoolId pool, bool zeroForOne, int24 compressed) private {
+        mapping(uint256 => uint256) storage ranges = _ranges[pool][zeroForOne];
+        uint256 path = _slot(zeroForOne, compressed);
+        for (uint256 depth = 1; depth <= 3; ++depth) {
+            uint256 bit = 1 << (path & 0xff);
+            path >>= 8;
+            uint256 word = ranges[depth << 24 | path] & ~bit;
+            ranges[depth << 24 | path] = word;
+            if (word != 0) return;
+        }
+    }
+}
