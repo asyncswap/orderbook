@@ -1,59 +1,53 @@
 # How it works
 
-Async Swap is one contract, [`AsyncSwap.sol`](../src/AsyncSwap.sol), with its queues and prices in [`Book.sol`](../src/Book.sol).
+The whole protocol is one Uniswap v4 hook, [`LiquidityOrderbook.sol`](../src/LiquidityOrderbook.sol).
 
-## The book
+## Orders are liquidity
 
-Each pair has two sides, buy orders and sell orders. Each side is a list of price levels, and each level is a queue of tokens.
+A Uniswap position whose range is entirely above or below the price holds only one token. As the price moves through the range, the pool sells that token for the other. That is already most of a limit order.
+
+What is missing is that it stays filled. An ordinary position turns back if the price returns. The hook fixes that:
 
 ```mermaid
 flowchart LR
-    N[New order] --> M{Does its price meet<br/>the best opposite level?}
-    M -- yes --> F[Fill that level at its price]
-    F --> M
-    M -- no --> R[The rest joins the queue<br/>at its own price]
+    S[A swap ends] --> Q{Has the price gone all the way<br/>through the nearest range?}
+    Q -- yes --> R[Remove its liquidity<br/>and keep the proceeds]
+    R --> Q
+    Q -- no --> D[Done]
 ```
 
-Finding the best price takes four storage reads, however many prices are in use. They are kept as a tree of bitmaps.
+This runs inside the swap itself, so nobody can move the price back first. Removing the liquidity doesn't move the price.
 
-## Filling thousands of orders at once
+## One position for many orders
 
-Every order at a level has exactly the same price. That makes a level one long queue of tokens, where each order owns a stretch:
+Orders at the same range and side share one position, called a batch. The hook records each owner's share of its liquidity. A swap pays for each range it crosses, about 150,000 to 230,000 gas, however many orders are in it.
 
-```
-queue at $250   | Ana: 10 | Ben: 25 | Cy: 5 | Dee: 60 |
-sold so far     ^^^^^^^^^^^^^^^^^^^^^ 35
-```
+When a batch fills, it closes. The next order at that range opens a new one, so old and new orders never mix.
 
-A fill moves the "sold so far" mark and changes nothing else. Here one fill of 35 finished Ana's and Ben's orders, and the contract didn't touch either. When Ben claims, it compares his stretch with the mark.
+## Finding the next range
 
-Cancelling removes a stretch, and everyone behind moves up. A Fenwick tree keeps track of where each stretch starts, so claiming and cancelling stay cheap in a long queue: their cost grows with the number of digits in the queue's length, not with the length.
+Whether a range has been crossed depends only on the current price. Open ranges are kept as a tree of bitmaps, so finding the nearest takes three storage reads, however many there are.
 
-The idea of clearing a level without touching its orders comes from Warp (Poon and Jeffrey, SBC 2023).
+A swap clears at most 8 ranges. The next swap clears more, and anyone can call `clear(key, maxRanges)`. If the price returns before that, a range left over turns back and keeps waiting.
+
+## Swapping from the hook
+
+`swapAndPlace` makes the hook swap in its own pool. Uniswap doesn't call a hook about its own swaps, so it clears the ranges it crossed itself. It stops one step past the end of the range, because exactly at the end the pool can still count the price as inside.
 
 ## Where the money is
 
-Deposits sit in Uniswap v4's PoolManager, and AsyncSwap holds them as ERC-6909 claims. The contract holds no tokens itself, and keeps no ETH between transactions.
-
-| Action | What moves |
+| Order | Where its funds are |
 | --- | --- |
-| `place` | Your deposit goes into the PoolManager. What trades at once comes out to you |
-| `fill`, `fillAll` | The output goes to the filler, then their payment goes in |
-| `claim` | The proceeds go to the order's owner |
-| `cancel` | What is left, and any proceeds, go to the owner, as tokens or claims |
-| `redeem` | Your claims become tokens or ETH |
-| `collect` | Fees go to the fixed fee recipient |
+| Waiting | In the pool, as liquidity the hook owns |
+| Filled | In the PoolManager, as ERC-6909 claims the hook owns |
+| Fees earned | The same claims, collected whenever the batch changes |
 
-Anyone can also [trade in claims](trade.md#trade-in-claims). Then only balances inside the PoolManager change: no token moves, and no other code runs.
-
-If a token delivers less than it should, or a filler doesn't pay, the PoolManager sees the debt and the whole transaction reverts.
+The contract holds no tokens itself, and keeps no ETH between transactions.
 
 ## Rounding
 
-A filler's payment rounds up and a maker's proceeds round down, so the orders at a level are never owed more than was paid for them. Each rounding is under one unit of the token, for example 0.000001 USDC, and stays in the contract.
-
-That is nothing for tokens with 6 or more decimals. Don't use the book for tokens with very few: one unit of a token with no decimals is a whole token.
+Deposits round up and payouts round down, as in Uniswap. Each is within a few of the token's smallest units, and the difference stays in the contract.
 
 ## What it doesn't do
 
-There is no admin, upgrade, pause, expiry or auction. Plain Uniswap swaps don't use the book, and pool liquidity doesn't fill orders unless a filler brings them together.
+There is no admin, upgrade, pause, expiry or protocol fee.

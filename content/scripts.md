@@ -1,31 +1,41 @@
 # Run the scripts
 
-There is one script for each step, in [`script/`](../script). Each reads plain values from the environment. Without `--broadcast` it only simulates, so try that first.
+Two scripts in [`script/`](../script) set up the order book. Each reads plain values from the environment. Without `--broadcast` it only simulates, so try that first and check what it prints.
 
 ```sh
-export ASYNC_SWAP=0x… BASE=0x… QUOTE=0x…
 export WALLET="--rpc-url <rpc> --account <name> --sender <address>"
 ```
 
 In zsh, the default shell on macOS, write `${=WALLET}` instead of `$WALLET` in the commands below.
 
-Use the zero address as `BASE` to trade ETH.
+## Deploy
 
-| Step | Command |
+```sh
+MINIMUM=10 forge script script/00_Deploy.s.sol $WALLET
+```
+
+The PoolManager and dollar token come from [`script/Chains.sol`](../script/Chains.sol):
+
+| Chain | Dollar token |
 | --- | --- |
-| Deploy | `POOL_MANAGER=0x… FEE_RECIPIENT=0x… MINIMUM_TOKENS=<usdc> MINIMUM_AMOUNTS=1 forge script script/00_Deploy.s.sol $WALLET` |
-| Create a Uniswap pool | `PRICE=250 forge script script/01_InitializePool.s.sol $WALLET` |
-| Place an order | `SIDE=sell AMOUNT=100 PRICE=250.25 forge script script/02_PlaceOrder.s.sol $WALLET` |
-| Place one through Uniswap | `SIDE=sell AMOUNT=40.5 PRICE=250 forge script script/03_Swap.s.sol $WALLET` |
-| Fill orders | `SIDE=buy AMOUNT=20000 PRICE=251 forge script script/04_FillOrder.s.sol $WALLET` |
-| Claim | `ORDER_BLOCK=<block> forge script script/05_ClaimOrder.s.sol $WALLET` |
-| Cancel | `ORDER_BLOCK=<block> forge script script/06_CancelOrder.s.sol $WALLET` |
-| Redeem claims | `TOKEN=0x… forge script script/07_Redeem.s.sol $WALLET` |
+| Unichain (130) | USDC `0x078D782b760474a361dDA0AF3839290b0EF57AD6` |
+| Robinhood Chain (4663) | USDG `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168` |
+| Arc (5042) | USDC `0x3600000000000000000000000000000000000000` |
+| Base (8453) | USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
+| Unichain Sepolia (1301) | USDC `0x31d0220469e10c4E71834a79b1f276d740d3768F` |
+| Robinhood Chain testnet (46630) | USDG `0x7E955252E15c84f5768B83c41a71F9eba181802F` |
 
-- **Steps 08 and 09** deploy the `LiquidityOrderbook` prototype and create a pool for it. See [liquidity orderbook](liquidity-orderbook.md#deploy).
-- **To use claims**, add `CLAIMS=pay`, `receive` or `both` when you place or fill. Through Uniswap, only `receive` works. See [trade in claims](trade.md#trade-in-claims).
-- **`AMOUNT` is what you pay**, in whole tokens: quote for a buy, base for a sell.
-- **The pool is only needed for step 03.** The order book needs no setup.
-- **`ORDER_BLOCK`** is the block the order was placed in. Forge prints it after broadcasting. If that block has several orders, the script lists their ids: set `ORDER_ID` to yours.
-- **To cancel into claims**, which always arrive, run step 06 with `CLAIMS=receive`.
-- **Deploying is permanent.** The fee recipient, PoolManager and minimums can't be changed later. The script refuses a fee recipient with no code, because it should be the Safe.
+- **`MINIMUM`** is in whole dollars, and is 10 if you leave it out.
+- **For another chain or token**, set `POOL_MANAGER` and `USDC`.
+- **All three are permanent.** A mistake means deploying again.
+- **Arc has two forms of USDC**, and pools use both. The table has the ERC-20 form, with 6 decimals. Set `USDC=0x0000000000000000000000000000000000000000` for the native form, with 18. One deployment takes pools of one form only.
+
+## Create a pool
+
+`TOKEN` is the other token, or the zero address for ETH, and `PRICE` is dollars per token:
+
+```sh
+LIQUIDITY_ORDERBOOK=0x… TOKEN=0x… PRICE=3000 forge script script/01_CreatePool.s.sol $WALLET
+```
+
+Set `PRICE` to the market price, because the first swaps profit from any difference. `POOL_FEE` and `TICK_SPACING` are optional: 500 (0.05%) and 10. The pool starts with no liquidity.
