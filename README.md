@@ -2,6 +2,10 @@
 
 # Orderbook
 
+> [!CAUTION]
+> **This contract is unaudited. Do not use it with real funds.** It is a prototype and is not deployed on any network. A bug
+> could lose everything you deposit, and nobody can pause the contract or patch it. See [Security](content/security.md).
+
 Limit orders that wait as Uniswap v4 liquidity and earn LP fees as they fill.
 
 1. **Place an order.** Deposit one token in a narrow range above or below the price.
@@ -9,7 +13,7 @@ Limit orders that wait as Uniswap v4 liquidity and earn LP fees as they fill.
    swap. The price coming back can't undo it.
 3. **Claim** the proceeds, or **cancel** at any time.
 
-There is no protocol fee, no admin, no upgrade and no pause. It is a prototype: **unaudited** and not deployed.
+There is no protocol fee, no admin, no upgrade and no pause.
 
 ## The contract
 
