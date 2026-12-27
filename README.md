@@ -1,4 +1,4 @@
-![Async Swap](content/assets/async-swap-banner.png)
+![Async Swap: an order book on Uniswap v4](content/assets/async-swap-banner.png)
 
 # Async Swap
 
