@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {IHooks} from "v4-core/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
@@ -16,11 +14,10 @@ import {Step, console} from "./Step.sol";
 ///         POOL_FEE and TICK_SPACING are optional: 500 (0.05%) and 10. Adds no liquidity.
 contract CreateLiquidityPool is Step {
     function run() external returns (PoolKey memory key) {
-        Orderbook orders = Orderbook(vm.envAddress("ORDERBOOK"));
-        uint24 fee = uint24(vm.envOr("POOL_FEE", uint256(500)));
-        int24 spacing = int24(int256(vm.envOr("TICK_SPACING", uint256(10))));
-        Currency token = Currency.wrap(vm.envAddress("TOKEN"));
-        return create(orders, token, _price(token, orders.usdc()), fee, spacing);
+        Orderbook orders = _orders();
+        key = _pool(orders);
+        Currency token = _token(orders, key);
+        return create(orders, token, _price(token, orders.usdc()), key.fee, key.tickSpacing);
     }
 
     /// @param price In the units of `PRICE_SCALE`: the dollar token's smallest unit per `token`'s.
@@ -28,16 +25,12 @@ contract CreateLiquidityPool is Step {
         public
         returns (PoolKey memory key)
     {
-        Currency usdc = orders.usdc();
-        require(!(token == usdc), "TOKEN is the dollar token");
-        bool first = token < usdc;
-        key = PoolKey(first ? token : usdc, first ? usdc : token, fee, spacing, IHooks(address(orders)));
-        uint256 ratio = first ? Math.mulDiv(price, 1 << 192, PRICE_SCALE) : Math.mulDiv(PRICE_SCALE, 1 << 192, price);
-
+        key = _pool(orders, token, fee, spacing);
+        uint160 root = _sqrtPrice(orders, key, price);
         IPoolManager manager = orders.poolManager();
 
         vm.broadcast();
-        int24 tick = manager.initialize(key, uint160(Math.sqrt(ratio)));
+        int24 tick = manager.initialize(key, root);
         console.log("Pool", vm.toString(keccak256(abi.encode(key))));
         console.log("Tick", tick);
     }

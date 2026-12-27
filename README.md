@@ -59,6 +59,14 @@ See the [full comparison](content/comparison.md) and how we measured it.
 | --- | --- |
 | `00_Deploy` | `MINIMUM`, the smallest order in dollars |
 | `01_CreatePool` | `ORDERBOOK`, `TOKEN` and `PRICE` |
+| `02_PlaceOrder` | `SIDE`, `AMOUNT` and `PRICE` |
+| `03_SwapAndPlace` | The same, for when the price is already there |
+| `04_Swap` | `SIDE`, `AMOUNT` and `MIN_RECEIVED` |
+| `05_ClaimOrder` | `NUMBER`, and `OWNER` if it isn't you |
+| `06_CancelOrder` | `NUMBER` |
+| `07_Clear` | `RANGES`, the most to clear |
+
+`02` to `04` and `07` also need `ORDERBOOK` and `TOKEN`. `05` and `06` need only `ORDERBOOK`.
 
 Without `--broadcast` a script only simulates. See [Run the scripts](content/scripts.md).
 

@@ -1,6 +1,6 @@
 # Run the scripts
 
-Two scripts in [`script/`](../script) set up the order book. Each reads plain values from the environment. Without `--broadcast` it only simulates, so try that first and check what it prints.
+The scripts in [`script/`](../script) cover everything `Orderbook` does, from deploying it to claiming an order. Each reads plain values from the environment. Without `--broadcast` it only simulates, so try that first and check what it prints.
 
 ```sh
 export WALLET="--rpc-url <rpc> --account <name> --sender <address>"
@@ -39,3 +39,81 @@ ORDERBOOK=0x… TOKEN=0x… PRICE=3000 forge script script/01_CreatePool.s.sol $
 ```
 
 Set `PRICE` to the market price, because the first swaps profit from any difference. `POOL_FEE` and `TICK_SPACING` are optional: 500 (0.05%) and 10. The pool starts with no liquidity.
+
+## Set the pool
+
+The remaining scripts find the pool from these. Add `POOL_FEE` and `TICK_SPACING` if you changed them:
+
+```sh
+export ORDERBOOK=0x… TOKEN=0x…
+```
+
+Amounts and prices are in whole tokens and dollars, like `0.5` or `3100`.
+
+## Place an order
+
+To sell 1 ETH at $3,100 or better:
+
+```sh
+SIDE=sell AMOUNT=1 PRICE=3100 forge script script/02_PlaceOrder.s.sol $WALLET
+```
+
+To buy with 2,900 USDC at $2,900 or better:
+
+```sh
+SIDE=buy AMOUNT=2900 PRICE=2900 forge script script/02_PlaceOrder.s.sol $WALLET
+```
+
+- **`AMOUNT`** is what you pay: dollars to buy, `TOKEN` to sell. The script approves it if needed.
+- **`PRICE`** picks the nearest range that is nowhere worse than it, so the order can wait at a slightly better price.
+- **Keep the number it prints.** It is the tick orderbook your order is in, and you need it to claim or cancel. If someone else opens one first, yours will differ: the `OrderPlaced` event has the final one.
+
+If the price is already there, the script stops and points you to the next one.
+
+## Swap, then place the rest
+
+This trades at once until the price reaches yours, then leaves the rest waiting there. The settings are the same:
+
+```sh
+SIDE=sell AMOUNT=2 PRICE=2850 forge script script/03_SwapAndPlace.s.sol $WALLET
+```
+
+The swap also pays the pool's fee, which can take what you get slightly below `PRICE`.
+
+## Swap
+
+This is an ordinary swap through Uniswap's Universal Router, and it fills the orders it goes through:
+
+```sh
+SIDE=buy AMOUNT=3000 MIN_RECEIVED=0.99 forge script script/04_Swap.s.sol $WALLET
+```
+
+- **`MIN_RECEIVED`** is the least you accept: `TOKEN` if you buy, dollars if you sell. Below it, the swap fails.
+- **In a pool with little liquidity**, pay less than the orders waiting there. A larger swap uses them all up and pushes the price to its limit.
+- **For a chain not in the script**, set `UNIVERSAL_ROUTER`.
+
+## Claim a filled order
+
+```sh
+NUMBER=1 forge script script/05_ClaimOrder.s.sol $WALLET
+```
+
+Anyone can run it for someone else by setting `OWNER`. It always pays the owner.
+
+## Cancel an order
+
+```sh
+NUMBER=1 forge script script/06_CancelOrder.s.sol $WALLET
+```
+
+This takes out the whole order. Without `--broadcast`, it shows what you would get now. Set `AS_CLAIMS=true` to be paid in PoolManager claims, which always arrive, even if a token refuses to pay you.
+
+## Clear ranges a swap left
+
+One swap fills at most 8 ranges. This fills the others the price has passed, and anyone can run it:
+
+```sh
+forge script script/07_Clear.s.sol $WALLET
+```
+
+`RANGES` is the most to clear, and is 50 if you leave it out.
