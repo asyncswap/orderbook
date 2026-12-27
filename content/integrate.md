@@ -29,7 +29,7 @@ If USDC is `currency0`, the price is upside down: tokens per dollar. The tick fa
 | --- | --- |
 | `getOrderbook(orderbook)` | The pool, range and side, whether it filled, its liquidity and its proceeds |
 | `liquidityOf(orderbook, owner)` | An owner's share of that liquidity |
-| `openOrderbook(poolId, zeroForOne, tick)` | The orderbook waiting at a range, or 0 |
+| `openOrderbook(poolId, zeroForOne, tick)` | The tick orderbook waiting at a range, or 0 |
 | `nearest(poolId, zeroForOne, tickSpacing)` | The range the price would reach first on one side |
 | `usdc()`, `minimum()` | The dollar token, and the smallest order in it |
 
@@ -42,10 +42,10 @@ To see what an owner would receive now, fees included, simulate `cancel` from th
 | `OrderbookOpened(orderbook, pool, tick, zeroForOne)` | The first order at a range |
 | `OrderPlaced(orderbook, owner, liquidity, paid)` | An order, or an addition to one |
 | `OrderSwapped(pool, owner, tick, zeroForOne, paid, received)` | What `swapAndPlace` traded at once |
-| `OrderbookFilled(orderbook, proceeds)` | Every order in the orderbook is filled |
+| `OrderbookFilled(orderbook, proceeds)` | Every order in the tick orderbook is filled |
 | `OrderClosed(orderbook, owner, amount0, amount1)` | An owner was paid out and has left, by `claim` or `cancel` |
 
-There is no event per filled order. When an orderbook fills, each owner's part of `proceeds` is their liquidity divided by the orderbook's.
+There is no event per filled order. When a tick orderbook fills, each owner's part of `proceeds` is their liquidity divided by the tick orderbook's.
 
 ## Swap in these pools
 
@@ -57,4 +57,4 @@ Any router that supports hooked v4 pools works. Swaps need no hook data and the 
 - Sending ETH that isn't exactly `amount`, or any with a token sale, which reverts with `WrongValue`.
 - Treating a range the price is inside as filled. Only `filled` in `getOrderbook` is final.
 - Waiting for proceeds without calling `claim`.
-- Losing the orderbook number. Find it again in `OrderPlaced`, by owner.
+- Losing the tick orderbook number. Find it again in `OrderPlaced`, by owner.

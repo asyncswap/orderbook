@@ -22,7 +22,7 @@ You only ever deposit the token you sell:
 
 ## Wait for your price
 
-Call `place(key, tick, zeroForOne, amount)`. It returns the `orderbook` your order is in, and what it took. Keep the orderbook number: with your address, it identifies the order.
+Call `place(key, tick, zeroForOne, amount)`. It returns the `orderbook` your order is in, and what it took. Keep the tick orderbook number: with your address, it identifies the order.
 
 `place` never trades at once. If the price has already reached the range, it reverts with `PriceAlreadyThere`.
 

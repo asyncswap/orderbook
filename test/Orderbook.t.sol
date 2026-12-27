@@ -422,7 +422,7 @@ contract OrderbookTest is PoolBase {
 
     function test_theWholeOrderCountsNotTheOrderbook() public {
         (uint256 id,) = _place(ana, 100, true, 1e18);
-        _tooSmall(100, true, 1000); // ben's, however large the orderbook is
+        _tooSmall(100, true, 1000); // ben's, however large the tick orderbook is
         _place(ana, 100, true, 1000); // but ana can add a little to their own
         _cancel(ana, id);
         vm.prank(ana);
@@ -917,8 +917,8 @@ contract PoolHandler is PoolBase {
         assertEq(orders.liquidityOf(id, by), 0);
     }
 
-    /// @dev Compared with every orderbook ever made: shares add up, open ones are findable, nothing crossed is forgotten.
-    /// @return crossed Open orderbooks the price is past. Only a swap past `MAX_RANGES` may leave any.
+    /// @dev Compared with every tick orderbook ever made: shares add up, open ones are findable, nothing crossed is forgotten.
+    /// @return crossed Open tick orderbooks the price is past. Only a swap past `MAX_RANGES` may leave any.
     function check() public view returns (uint256 crossed) {
         int24 tick = _tick();
         (bool foundUp, int24 up) = orders.nearest(pool, true, SPACING);

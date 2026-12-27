@@ -25,11 +25,11 @@ import {PoolKey} from "v4-core/types/PoolKey.sol";
 ///         range the price has not reached. When a swap takes the price all the way through, this hook removes the
 ///         liquidity in that same swap, so the price coming back can't undo the fill.
 ///
-/// @dev The hook owns the liquidity. Each range has its own orderbook on each side: one position that its orders share,
+/// @dev The hook owns the liquidity. Each range has its own tick orderbook on each side: one position that its orders share,
 ///      splitting the proceeds and fees by liquidity. A swap therefore pays per range it crosses, not per order.
 ///
-///      Whether an orderbook is crossed depends only on the current tick, so there is no last tick to keep: the hook looks at
-///      the nearest orderbook on each side until one is not crossed.
+///      Whether a tick orderbook is crossed depends only on the current tick, so there is no last tick to keep: the hook looks at
+///      the nearest tick orderbook on each side until one is not crossed.
 contract Orderbook is IUnlockCallback {
     using SafeCast for uint256;
     using SafeERC20 for IERC20;
@@ -38,7 +38,7 @@ contract Orderbook is IUnlockCallback {
     /// @notice The most ranges one swap clears. Anyone can clear the rest with `clear`, and the next swap also does.
     uint256 public constant MAX_RANGES = 8;
 
-    /// @dev The orderbook at one range, on one side.
+    /// @dev The tick orderbook at one range, on one side.
     struct TickOrderbook {
         PoolKey key;
         int24 tick; // the lower end of the range, which is one tick spacing wide
@@ -52,7 +52,7 @@ contract Orderbook is IUnlockCallback {
 
     struct Position {
         uint128 liquidity;
-        uint256 feeGrowth0; // what the orderbook's was when `owed0` was last brought up to date
+        uint256 feeGrowth0; // what the tick orderbook's was when `owed0` was last brought up to date
         uint256 feeGrowth1;
         uint256 owed0;
         uint256 owed1;
@@ -75,9 +75,9 @@ contract Orderbook is IUnlockCallback {
     uint256 public lastOrderbook;
     mapping(uint256 orderbook => TickOrderbook) private _orderbooks;
     mapping(uint256 orderbook => mapping(address owner => Position)) private _positions;
-    /// @dev The open orderbook at a range.
+    /// @dev The open tick orderbook at a range.
     mapping(PoolId => mapping(bool zeroForOne => mapping(int24 tick => uint256 orderbook))) public openOrderbook;
-    /// @dev Ranges with an open orderbook, as a 256-ary tree of bitmaps. A lower slot is reached sooner.
+    /// @dev Ranges with an open tick orderbook, as a 256-ary tree of bitmaps. A lower slot is reached sooner.
     mapping(PoolId => mapping(bool zeroForOne => mapping(uint256 word => uint256))) private _ranges;
 
     event OrderPlaced(uint256 indexed orderbook, address indexed owner, uint128 liquidity, uint256 paid);
@@ -193,7 +193,7 @@ contract Orderbook is IUnlockCallback {
         return _positions[orderbook][owner].liquidity;
     }
 
-    /// @notice The open orderbook the price would reach first on one side.
+    /// @notice The open tick orderbook the price would reach first on one side.
     function nearest(PoolId pool, bool zeroForOne, int24 tickSpacing) public view returns (bool found, int24 tick) {
         mapping(uint256 => uint256) storage ranges = _ranges[pool][zeroForOne];
         uint256 path;
@@ -315,7 +315,7 @@ contract Orderbook is IUnlockCallback {
             emit OrderbookOpened(id, pool, tick, zeroForOne);
         }
         TickOrderbook storage orderbook = _orderbooks[id];
-        // Fees so far belong to those already in the orderbook.
+        // Fees so far belong to those already in the tick orderbook.
         BalanceDelta principal = _modify(orderbook, int256(uint256(liquidity)));
         Position storage position = _positions[id][owner];
         _accrue(orderbook, position);
@@ -343,7 +343,7 @@ contract Orderbook is IUnlockCallback {
         return abi.decode(result, (uint256, uint256));
     }
 
-    /// @dev Removes `owner` from an orderbook. What they are due is then held here as claims.
+    /// @dev Removes `owner` from a tick orderbook. What they are due is then held here as claims.
     function _takeOut(uint256 id, address owner) private returns (uint256 amount0, uint256 amount1) {
         TickOrderbook storage orderbook = _orderbooks[id];
         Position storage position = _positions[id][owner];
@@ -366,7 +366,7 @@ contract Orderbook is IUnlockCallback {
         emit OrderClosed(id, owner, amount0, amount1);
     }
 
-    /// @dev Fills the orderbooks the price has gone all the way through. Removing them doesn't move the price.
+    /// @dev Fills the tick orderbooks the price has gone all the way through. Removing them doesn't move the price.
     function _clear(PoolKey memory key, uint256 maxRanges) private returns (uint256 cleared) {
         PoolId pool = key.toId();
         (, int24 current,,) = poolManager.getSlot0(pool);
@@ -392,11 +392,11 @@ contract Orderbook is IUnlockCallback {
         emit OrderbookFilled(id, orderbook.proceeds);
     }
 
-    /// @dev Changes an orderbook's liquidity in the pool, and credits the fees it had earned to those in it. Returns the rest of
+    /// @dev Changes a tick orderbook's liquidity in the pool, and credits the fees it had earned to those in it. Returns the rest of
     ///      what the pool owes or is owed, which the caller must settle.
     function _modify(TickOrderbook storage orderbook, int256 change) private returns (BalanceDelta principal) {
         PoolKey memory key = orderbook.key;
-        // The two sides can both have an orderbook at a range, so each has its own position.
+        // The two sides can both have a tick orderbook at a range, so each has its own position.
         bytes32 salt = bytes32(uint256(orderbook.zeroForOne ? 1 : 0));
         (BalanceDelta delta, BalanceDelta fees) = poolManager.modifyLiquidity(
             key, ModifyLiquidityParams(orderbook.tick, orderbook.tick + key.tickSpacing, change, salt), ""
