@@ -5,7 +5,7 @@ import { sidebar as referenceSidebar } from './src/generated/reference-sidebar.t
 export default defineConfig({
   title: 'Async Swap',
   description:
-    'An on-chain order book on Uniswap v4. Trade any size at your price, peer to peer.',
+    'Limit orders that wait as Uniswap v4 liquidity and earn LP fees as they fill.',
   // vocs emits <base href={baseUrl}>, so it is set only for the published build (the docs workflow);
   // left unset, local `dev`/`preview` load everything from localhost.
   baseUrl: process.env.DOCS_BASE_URL,
@@ -36,7 +36,6 @@ export default defineConfig({
       text: 'Guides',
       items: [
         { text: 'Trade', link: '/trade' },
-        { text: 'Fill orders', link: '/fill' },
         { text: 'Integrate', link: '/integrate' },
         { text: 'Run the scripts', link: '/scripts' },
       ],

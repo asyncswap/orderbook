@@ -18,7 +18,6 @@ const blob = 'https://github.com/asyncswap/orderbook/blob/main/'
 const routes = {
   'README.md': '/',
   'content/trade.md': '/trade',
-  'content/fill.md': '/fill',
   'content/integrate.md': '/integrate',
   'content/scripts.md': '/scripts',
   'content/protocol.md': '/protocol',
@@ -30,11 +29,10 @@ const routes = {
 
 // One-line summaries for the generated guides: vocs reads them from frontmatter into llms.txt.
 const descriptions = {
-  '/trade': 'Place a buy or sell order at your price, get paid, cancel, trade in PoolManager claims, and what it costs.',
-  '/fill': 'Fill waiting orders with your own money or with a flash fill, in tokens or ETH.',
-  '/integrate': 'Prices, pairs, read calls, the events that rebuild the book, Uniswap hook data and common mistakes.',
-  '/scripts': 'One script per step: deploy, create a pool, place, swap, fill, claim, cancel and redeem.',
-  '/protocol': 'How one fill clears thousands of orders, where the money is held, and how amounts round.',
+  '/trade': 'Place an order in a price range, trade at once if the price is there, get paid, cancel, and what it costs.',
+  '/integrate': 'Pool keys, prices and ticks, read calls, events and common mistakes.',
+  '/scripts': 'Deploy the contract and create a pool.',
+  '/protocol': 'Orders as liquidity, how fills become final, shared ranges, where the money is held, and how amounts round.',
   '/deployments': 'Not deployed yet, on any network. Testnet faucets.',
   '/security': 'What you trust, how reentrancy is handled, how it is tested, known limits and how to report a problem. Unaudited.',
   '/security/safe-harbor': 'SEAL Whitehat Safe Harbor: scope, bounty terms, on-chain registration and how whitehats rescue funds during an active exploit.',

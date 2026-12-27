@@ -8,10 +8,10 @@ import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {Chains} from "script/Chains.sol";
-import {DeployLiquidityOrderbook} from "script/08_DeployLiquidityOrderbook.s.sol";
-import {CreateLiquidityPool} from "script/09_CreateLiquidityPool.s.sol";
+import {DeployLiquidityOrderbook} from "script/00_Deploy.s.sol";
+import {CreateLiquidityPool} from "script/01_CreatePool.s.sol";
 import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
-import {Token} from "./AsyncSwap.t.sol";
+import {Token} from "./Tokens.sol";
 
 contract DeployLiquidityOrderbookTest is Test {
     using StateLibrary for PoolManager;

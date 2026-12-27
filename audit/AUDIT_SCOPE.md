@@ -7,46 +7,40 @@ frozen here before an audit begins.
 
 | File | Lines | What it does |
 | --- | --- | --- |
-| [`src/AsyncSwap.sol`](../src/AsyncSwap.sol) | 473 | Orders, matching, claims, fees, settlement and the Uniswap v4 hook |
-| [`src/Book.sol`](../src/Book.sol) | 150 | Price slots, the queue at each price, the best-price bitmap, and the amount and fee math |
-| [`src/IFiller.sol`](../src/IFiller.sol) | 13 | The flash-fill callback |
+| [`src/LiquidityOrderbook.sol`](../src/LiquidityOrderbook.sol) | 495 | Orders, batches, fees, payouts and the Uniswap v4 hook |
 
-Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolManager` and OpenZeppelin's `SafeERC20`
-and `Math`.
+Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolManager` and libraries, and OpenZeppelin's
+`SafeERC20`.
 
 ## What must always hold
 
-1. **Solvent.** For every token, the contract's PoolManager claims cover every unsold deposit, every unclaimed proceed
-   and every uncollected fee.
-2. **Fair price.** A maker receives their price on what sold, less the fee and at most one unit. A taker never trades at
-   a level worse than their limit.
-3. **Fair order.** Better prices fill first, then earlier orders. Cancelling an order changes nobody else's share.
-4. **Always able to leave.** An owner can cancel at any time, in claims if tokens or ETH can't reach them, and receive
-   exactly what hasn't sold.
-5. **Paid once.** Claiming in many parts pays the same as claiming once, and only ever the owner.
-6. **Safe to re-enter.** No function writes storage after it calls another contract.
-7. **No ETH left behind.** The contract's own ETH balance is zero after every transaction, apart from ETH forced into it.
-8. **Claims are the caller's own.** Paying or redeeming in claims only ever spends the caller's balance, and an order always
-   pays in the form its owner chose.
-9. **Never crossed.** The best buy price is always below the best sell price. Nothing waits that is under a minimum or
-   can't earn one unit.
+1. **Solvent.** For every token, the contract's pool positions and PoolManager claims cover every waiting order, every
+   unclaimed proceed and every fee owed.
+2. **Filled is final.** Once the price has gone all the way through a range and it is cleared, no later price change alters
+   what its owners receive.
+3. **Fair shares.** Owners in a batch split proceeds and fees by liquidity. Joining, claiming or cancelling changes nobody
+   else's share.
+4. **Fair price.** `swapAndPlace` never trades past the end of the range, and never takes more than `amount`.
+5. **Always able to leave.** An owner can cancel at any time, in claims if tokens or ETH can't reach them.
+6. **Paid once**, and only ever the owner.
+7. **Safe to re-enter.** Everything is recorded before another contract is called.
+8. **Swaps keep working.** No order or owner can make a swap in the pool revert.
+9. **No ETH left behind.** The contract's own ETH balance is zero after every transaction, apart from ETH forced into it.
 
 ## Worth a close look
 
-- Rounding across `_match` and `_claim`, where payments round up and proceeds round down.
-- `Book.push` and `Book.remove`: the Fenwick tree as the queue grows and orders leave it.
-- `_run` inside someone else's unlock, where settlement is only checked when the outer unlock ends.
-- `_place` returning what can't wait, especially from the hook, where it is minted as claims before the swapper pays.
-- `_run` when only claims move: it settles with no unlock, so nothing checks for debts afterwards.
-- A flash fill that owes ETH, which the filler settles on the contract's behalf.
-- The `unchecked`-free arithmetic at the top of the 128-bit range.
+- `_modify` and `_accrue`: fees are credited before liquidity changes, and growth wraps on purpose.
+- `_takeOut` from a filled batch, where `liquidity` stays as it was at the fill.
+- `_swap`: the hook's own swap doesn't trigger `afterSwap`, so it clears by itself and stops one step past the range.
+- `_clear` when more than `MAX_RANGES` were crossed, and the price returns before the rest are cleared.
+- `_slot` and the bitmaps at the ends of the tick range and for each tick spacing.
+- `_isLargeEnough`, which rounds as the pool does.
 
 ## Accepted
 
 - No admin, upgrade or pause, so a bug can't be patched in place.
-- Tokens that charge a transfer fee are refused with `WrongAmountArrived`, and a token can't be traded against itself. Rebases are not tracked. Tokens with very few decimals round badly.
-- (base, quote) and (quote, base) are separate books.
-- Minimum-size orders at many prices, or orders filled down to dust, raise the gas of a trade that crosses them. A trade
-  stops after 256 prices.
-- `claim` pays in the form the order chose, so a blocked owner can't be paid that way. They can cancel into claims.
-- The minimums are fixed at deployment, and tokens without one only need to earn one unit.
+- A partial fill turns back if the price does.
+- Orders at the minimum in many ranges raise the gas of swaps that cross them. A swap clears at most 8.
+- Tokens that charge a transfer fee are refused with `WrongAmountArrived`. Rebases are not tracked.
+- `claim` pays only in tokens or ETH, so a blocked owner can't be paid that way. They can cancel into claims.
+- The dollar token and minimum are fixed at deployment.

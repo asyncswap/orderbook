@@ -25,8 +25,6 @@ import {PoolKey} from "v4-core/types/PoolKey.sol";
 ///         range the price has not reached. When a swap takes the price all the way through, this hook removes the
 ///         liquidity in that same swap, so the price coming back can't undo the fill.
 ///
-///         These orders are apart from the order book in `AsyncSwap`: they trade with pool swaps, not with its orders.
-///
 /// @dev The hook owns the liquidity. Orders at the same range and side share one position, a batch, and split its proceeds
 ///      and fees by liquidity. A swap therefore pays per range it crosses, not per order.
 ///

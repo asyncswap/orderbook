@@ -20,7 +20,7 @@ import {Currency} from "v4-core/types/Currency.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
-import {ClaimsMinter, Token} from "./AsyncSwap.t.sol";
+import {ClaimsMinter, Token} from "./Tokens.sol";
 
 abstract contract PoolBase is Test {
     using StateLibrary for PoolManager;

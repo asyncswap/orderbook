@@ -6,7 +6,6 @@ import {IHooks} from "v4-core/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
-import {Book} from "src/Book.sol";
 import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
 import {Step, console} from "./Step.sol";
 
@@ -24,7 +23,7 @@ contract CreateLiquidityPool is Step {
         return create(orders, token, _price(token, orders.usdc()), fee, spacing);
     }
 
-    /// @param price In the units of `Book.PRICE_SCALE`: the dollar token's smallest unit per `token`'s.
+    /// @param price In the units of `PRICE_SCALE`: the dollar token's smallest unit per `token`'s.
     function create(LiquidityOrderbook orders, Currency token, uint256 price, uint24 fee, int24 spacing)
         public
         returns (PoolKey memory key)
@@ -33,8 +32,7 @@ contract CreateLiquidityPool is Step {
         require(!(token == usdc), "TOKEN is the dollar token");
         bool first = token < usdc;
         key = PoolKey(first ? token : usdc, first ? usdc : token, fee, spacing, IHooks(address(orders)));
-        uint256 ratio =
-            first ? Math.mulDiv(price, 1 << 192, Book.PRICE_SCALE) : Math.mulDiv(Book.PRICE_SCALE, 1 << 192, price);
+        uint256 ratio = first ? Math.mulDiv(price, 1 << 192, PRICE_SCALE) : Math.mulDiv(PRICE_SCALE, 1 << 192, price);
 
         IPoolManager manager = orders.poolManager();
 
