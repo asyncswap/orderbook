@@ -1,6 +1,6 @@
 # How it works
 
-The whole protocol is one Uniswap v4 hook, [`LiquidityOrderbook.sol`](../src/LiquidityOrderbook.sol).
+The whole protocol is one Uniswap v4 hook, [`Orderbook.sol`](../src/Orderbook.sol).
 
 ## Orders are liquidity
 

@@ -6,17 +6,17 @@ import {IHooks} from "v4-core/interfaces/IHooks.sol";
 import {IPoolManager} from "v4-core/interfaces/IPoolManager.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
-import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
+import {Orderbook} from "src/Orderbook.sol";
 import {Step, console} from "./Step.sol";
 
-/// @notice Creates a pool of TOKEN and the dollar token that uses LiquidityOrderbook. Settings:
-///         LIQUIDITY_ORDERBOOK  the deployed hook
+/// @notice Creates a pool of TOKEN and the dollar token that uses Orderbook. Settings:
+///         ORDERBOOK            the deployed hook
 ///         TOKEN                the other token. The zero address is ETH
 ///         PRICE                dollars per TOKEN, like 3000. It must be the market price, or the first swaps profit from it
 ///         POOL_FEE and TICK_SPACING are optional: 500 (0.05%) and 10. Adds no liquidity.
 contract CreateLiquidityPool is Step {
     function run() external returns (PoolKey memory key) {
-        LiquidityOrderbook orders = LiquidityOrderbook(vm.envAddress("LIQUIDITY_ORDERBOOK"));
+        Orderbook orders = Orderbook(vm.envAddress("ORDERBOOK"));
         uint24 fee = uint24(vm.envOr("POOL_FEE", uint256(500)));
         int24 spacing = int24(int256(vm.envOr("TICK_SPACING", uint256(10))));
         Currency token = Currency.wrap(vm.envAddress("TOKEN"));
@@ -24,7 +24,7 @@ contract CreateLiquidityPool is Step {
     }
 
     /// @param price In the units of `PRICE_SCALE`: the dollar token's smallest unit per `token`'s.
-    function create(LiquidityOrderbook orders, Currency token, uint256 price, uint24 fee, int24 spacing)
+    function create(Orderbook orders, Currency token, uint256 price, uint24 fee, int24 spacing)
         public
         returns (PoolKey memory key)
     {

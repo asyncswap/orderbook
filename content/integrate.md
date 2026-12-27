@@ -49,7 +49,7 @@ There is no event per filled order. When a batch fills, each owner's part of `pr
 
 ## Swap in these pools
 
-Any router that supports hooked v4 pools works. Swaps need no hook data and the hook takes no fee, so quotes need no adjustment. A swap that crosses ranges with orders costs more gas: allow about 230,000 for each, up to 8.
+Any router that supports hooked v4 pools works. Swaps need no hook data and the hook takes no fee, so quotes need no adjustment. A swap that crosses ranges with orders costs more gas. Estimate it by simulating the swap. As a guide, set the gas limit 270,000 higher for each range, up to 8, and 60,000 for each one after that. Refunds return part of it.
 
 ## Common mistakes
 

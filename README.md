@@ -17,7 +17,7 @@ There is no protocol fee, no admin, no upgrade and no pause.
 
 ## The contract
 
-The contract is [`src/LiquidityOrderbook.sol`](src/LiquidityOrderbook.sol).
+The contract is [`src/Orderbook.sol`](src/Orderbook.sol).
 
 | Function | Who | What it does |
 | --- | --- | --- |
@@ -35,12 +35,30 @@ The contract is [`src/LiquidityOrderbook.sol`](src/LiquidityOrderbook.sol).
 
 [How it works](content/protocol.md) explains the design, and [Trade](content/trade.md) goes through an order step by step.
 
+## Why another one
+
+OpenZeppelin and Uniswap have published hooks built on the same idea. We ran all three in the same pool:
+
+| Gas | Orderbook | OpenZeppelin | Uniswap example (2024) |
+| --- | --- | --- | --- |
+| Swap through 50 ranges with orders | **3.3M** | 7.1M | 6.1M |
+| Swap through 1 range with orders | 320,000 | 326,000 | 331,000 |
+| Place, first at a range | 418,000 | 342,000 | **306,000** |
+| Claim | 109,000 | 93,000 | **82,000** |
+
+- **What Orderbook adds:** a limit on what one swap has to clear, ETH, a minimum order size, and `swapAndPlace` for when the
+  price is already there.
+- **What it gives up:** placing and claiming cost more, one side must be USDC, and ranges a swap leaves behind aren't final
+  until they are cleared. OpenZeppelin's has also had audits, and this has had none.
+
+See the [full comparison](content/comparison.md) and how we measured it.
+
 ## Scripts
 
 | Script | Settings |
 | --- | --- |
 | `00_Deploy` | `MINIMUM`, the smallest order in dollars |
-| `01_CreatePool` | `LIQUIDITY_ORDERBOOK`, `TOKEN` and `PRICE` |
+| `01_CreatePool` | `ORDERBOOK`, `TOKEN` and `PRICE` |
 
 Without `--broadcast` a script only simulates. See [Run the scripts](content/scripts.md).
 

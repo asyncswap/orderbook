@@ -8,24 +8,24 @@ import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {Chains} from "script/Chains.sol";
-import {DeployLiquidityOrderbook} from "script/00_Deploy.s.sol";
+import {DeployOrderbook} from "script/00_Deploy.s.sol";
 import {CreateLiquidityPool} from "script/01_CreatePool.s.sol";
-import {LiquidityOrderbook} from "src/LiquidityOrderbook.sol";
+import {Orderbook} from "src/Orderbook.sol";
 import {Token} from "./Tokens.sol";
 
-contract DeployLiquidityOrderbookTest is Test {
+contract DeployOrderbookTest is Test {
     using StateLibrary for PoolManager;
 
     PoolManager pm = new PoolManager(address(this));
-    DeployLiquidityOrderbook script = new DeployLiquidityOrderbook();
+    DeployOrderbook script = new DeployOrderbook();
     Token usdc = new Token(6);
 
-    function _deploy(address token, string memory minimum) internal returns (LiquidityOrderbook) {
+    function _deploy(address token, string memory minimum) internal returns (Orderbook) {
         return script.deploy(address(pm), token, "", minimum);
     }
 
     function test_deploys() public {
-        LiquidityOrderbook o = _deploy(address(usdc), "10");
+        Orderbook o = _deploy(address(usdc), "10");
         assertEq(address(o.poolManager()), address(pm));
         assertEq(Currency.unwrap(o.usdc()), address(usdc));
         assertEq(o.minimum(), 10e6);
@@ -58,7 +58,7 @@ contract DeployLiquidityOrderbookTest is Test {
 
     function test_nativeUsdcOnArc() public {
         vm.chainId(5042);
-        LiquidityOrderbook o = _deploy(address(0), "10");
+        Orderbook o = _deploy(address(0), "10");
         assertTrue(o.usdc().isAddressZero());
         assertEq(o.minimum(), 10e18);
     }
@@ -74,7 +74,7 @@ contract DeployLiquidityOrderbookTest is Test {
 
     /// @dev ETH at $3,000 comes before USDC. A token at $250 comes on either side of it.
     function test_createsPools() public {
-        LiquidityOrderbook o = _deploy(address(usdc), "10");
+        Orderbook o = _deploy(address(usdc), "10");
         _creates(o, Currency.wrap(address(0)), 3000e6 * 1e30 / 1e18, 3000);
         (bool before, bool after_) = (false, false);
         while (!before || !after_) {
@@ -88,7 +88,7 @@ contract DeployLiquidityOrderbookTest is Test {
         create.create(o, Currency.wrap(address(usdc)), 1e30, 500, 10);
     }
 
-    function _creates(LiquidityOrderbook o, Currency token, uint256 price, uint256 dollars) internal {
+    function _creates(Orderbook o, Currency token, uint256 price, uint256 dollars) internal {
         PoolKey memory key = new CreateLiquidityPool().create(o, token, price, 500, 10);
         (uint160 root,,,) = pm.getSlot0(key.toId());
         // What 1e18 of `token` is worth, in the dollar token.

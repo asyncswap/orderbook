@@ -41,6 +41,7 @@ export default defineConfig({
       ],
     },
     { text: 'How it works', link: '/protocol' },
+    { text: 'Compared with other hooks', link: '/comparison' },
     { text: 'Deployments', link: '/deployments' },
     { text: 'Governance', link: 'https://github.com/asyncswap/contracts/blob/main/content/governance.md' },
     {

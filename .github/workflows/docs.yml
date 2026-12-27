@@ -64,4 +64,4 @@ jobs:
         run: |
           bun run build
           test -f dist/public/index.html
-          test -f dist/public/reference/src/LiquidityOrderbook/index.html
+          test -f dist/public/reference/src/Orderbook/index.html
