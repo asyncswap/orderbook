@@ -867,10 +867,14 @@ contract PoolHandler is PoolBase {
         uint160 at = TickMath.getSqrtPriceAtTick(tick);
         // On the tick, or anywhere up to the next one.
         if (past % 3 != 0) at += uint160(past % (TickMath.getSqrtPriceAtTick(tick + 1) - at));
+        (uint160 was,,,) = StateLibrary.getSlot0(pm, pool);
+        uint256 crossed = check();
         _moveToPrice(at);
         uint256 now_ = _filled() - before;
         fills += now_;
-        if (now_ == orders.MAX_RANGES()) ++capped;
+        // Already there, so there was no swap to clear what a capped one left.
+        if (at == was) assertEq(check(), crossed, "nothing moved");
+        else if (now_ == orders.MAX_RANGES()) ++capped;
         else assertEq(check(), 0, "a swap left a crossed order");
     }
 
@@ -1060,6 +1064,20 @@ contract LiquidityOrderbookReentrancyTest is PoolBase {
             owner.cancel(far);
         }
         assertLe(_held(key.currency0) + _held(key.currency1), 100);
+    }
+}
+
+/// @dev The handler itself: a swap past 11 ranges leaves 3, and moving to the price it is already at clears none of them.
+contract PoolHandlerTest is Test {
+    function test_movingNowhereClearsNothing() public {
+        PoolHandler h = new PoolHandler(true);
+        for (int256 i = 2; i < 13; ++i) {
+            h.place(0, i, true, 9e12 << 8);
+        }
+        h.move(300, 0);
+        assertEq(h.check(), 3);
+        h.move(300, 0);
+        assertEq(h.check(), 3);
     }
 }
 
