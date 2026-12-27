@@ -72,8 +72,8 @@ protection once an exploit has begun.
   is 0.
 - **What to send:** tokens or ETH. The Safe can also receive the claims themselves, which is faster if time is short, but
   it then needs a helper contract to redeem them.
-- **What owners can do:** `cancel(batch, true)` their orders, which pays in claims and can't be refused. Nobody can switch that off, and it works for as long as the funds are there.
-- **Afterwards:** what each owner is due can be worked out from the events, `getBatch` and `liquidityOf` as of the block before the
+- **What owners can do:** `cancel(orderbook, true)` their orders, which pays in claims and can't be refused. Nobody can switch that off, and it works for as long as the funds are there.
+- **Afterwards:** what each owner is due can be worked out from the events, `getOrderbook` and `liquidityOf` as of the block before the
   exploit, and the Safe pays it back.
 
 ## On-chain registration

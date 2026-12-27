@@ -7,7 +7,7 @@ frozen here before an audit begins.
 
 | File | Lines | What it does |
 | --- | --- | --- |
-| [`src/Orderbook.sol`](../src/Orderbook.sol) | 495 | Orders, batches, fees, payouts and the Uniswap v4 hook |
+| [`src/Orderbook.sol`](../src/Orderbook.sol) | 496 | Orders, the tick orderbook at each range, fees, payouts and the Uniswap v4 hook |
 
 Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolManager` and libraries, and OpenZeppelin's
 `SafeERC20`.
@@ -18,7 +18,7 @@ Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolM
    unclaimed proceed and every fee owed.
 2. **Filled is final.** Once the price has gone all the way through a range and it is cleared, no later price change alters
    what its owners receive.
-3. **Fair shares.** Owners in a batch split proceeds and fees by liquidity. Joining, claiming or cancelling changes nobody
+3. **Fair shares.** Owners in a tick orderbook split proceeds and fees by liquidity. Joining, claiming or cancelling changes nobody
    else's share.
 4. **Fair price.** `swapAndPlace` never trades past the end of the range, and never takes more than `amount`.
 5. **Always able to leave.** An owner can cancel at any time, in claims if tokens or ETH can't reach them.
@@ -30,7 +30,7 @@ Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolM
 ## Worth a close look
 
 - `_modify` and `_accrue`: fees are credited before liquidity changes, and growth wraps on purpose.
-- `_takeOut` from a filled batch, where `liquidity` stays as it was at the fill.
+- `_takeOut` from a filled tick orderbook, where `liquidity` stays as it was at the fill.
 - `_swap`: the hook's own swap doesn't trigger `afterSwap`, so it clears by itself and stops one step past the range.
 - `_clear` when more than `MAX_RANGES` were crossed, and the price returns before the rest are cleared.
 - `_slot` and the bitmaps at the ends of the tick range and for each tick spacing.

@@ -22,7 +22,7 @@ You only ever deposit the token you sell:
 
 ## Wait for your price
 
-Call `place(key, tick, zeroForOne, amount)`. It returns the `batch` your order is in, and what it took. Keep the batch number: with your address, it identifies the order.
+Call `place(key, tick, zeroForOne, amount)`. It returns the `orderbook` your order is in, and what it took. Keep the tick orderbook number: with your address, it identifies the order.
 
 `place` never trades at once. If the price has already reached the range, it reverts with `PriceAlreadyThere`.
 
@@ -37,7 +37,7 @@ Call `swapAndPlace(key, tick, zeroForOne, amount)` if the price may already be t
 Buying works the same way, up to the top of the range.
 
 - **The end of the range is your limit**, before fees. The swap pays the pool's LP fee, so what trades right at the end nets slightly less than that price.
-- **If everything trades**, nothing rests and `batch` is 0.
+- **If everything trades**, nothing rests and `orderbook` is 0.
 - **A remainder below the minimum isn't taken.** It stays in your wallet, or comes back with ETH.
 - **If the price hasn't reached the range**, it does the same as `place`.
 
@@ -48,11 +48,11 @@ Buying works the same way, up to the top of the range.
 
 ## Get paid
 
-A filled order's proceeds wait in the contract. Anyone can call `claim(batch, owner)`, and it always pays the owner in tokens or ETH, fees included.
+A filled order's proceeds wait in the contract. Anyone can call `claim(orderbook, owner)`, and it always pays the owner in tokens or ETH, fees included.
 
 ## Cancel
 
-Call `cancel(batch, asClaims)` at any time. You get what your order holds now, plus its fees:
+Call `cancel(orderbook, asClaims)` at any time. You get what your order holds now, plus its fees:
 
 - **Before the price arrives**, the token you deposited.
 - **With the price inside the range**, some of each token.

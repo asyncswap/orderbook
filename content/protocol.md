@@ -20,9 +20,9 @@ This runs inside the swap itself, so nobody can move the price back first. Remov
 
 ## One position for many orders
 
-Orders at the same range and side share one position, called a batch. The hook records each owner's share of its liquidity. A swap pays for each range it crosses, about 150,000 to 230,000 gas, however many orders are in it.
+Each range has its own tick orderbook on each side. Its orders share one position. The hook records each owner's share of its liquidity. A swap pays for each range it crosses, about 150,000 to 230,000 gas, however many orders are in it.
 
-When a batch fills, it closes. The next order at that range opens a new one, so old and new orders never mix.
+When a tick orderbook fills, it closes. The next order at that range opens a new one, so old and new orders never mix.
 
 ## Finding the next range
 
@@ -40,7 +40,7 @@ A swap clears at most 8 ranges. The next swap clears more, and anyone can call `
 | --- | --- |
 | Waiting | In the pool, as liquidity the hook owns |
 | Filled | In the PoolManager, as ERC-6909 claims the hook owns |
-| Fees earned | The same claims, collected whenever the batch changes |
+| Fees earned | The same claims, collected whenever the tick orderbook changes |
 
 The contract holds no tokens itself, and keeps no ETH between transactions.
 

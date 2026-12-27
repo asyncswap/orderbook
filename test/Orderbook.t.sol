@@ -102,7 +102,7 @@ abstract contract PoolBase is Test {
 
     function _place(address who, int24 tick, bool zeroForOne, uint256 amount)
         internal
-        returns (uint256 batch, uint256 paid)
+        returns (uint256 orderbook, uint256 paid)
     {
         uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
         vm.prank(who);
@@ -111,16 +111,16 @@ abstract contract PoolBase is Test {
 
     function _swapAndPlace(address who, int24 tick, bool zeroForOne, uint256 amount)
         internal
-        returns (uint256 batch, uint256 paid, uint256 received)
+        returns (uint256 orderbook, uint256 paid, uint256 received)
     {
         uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
         vm.prank(who);
         return orders.swapAndPlace{value: value}(key, tick, zeroForOne, amount);
     }
 
-    function _cancel(address who, uint256 batch) internal returns (uint256, uint256) {
+    function _cancel(address who, uint256 orderbook) internal returns (uint256, uint256) {
         vm.prank(who);
-        return orders.cancel(batch, false);
+        return orders.cancel(orderbook, false);
     }
 
     function _held(Currency c) internal view returns (uint256) {
@@ -157,9 +157,9 @@ contract OrderbookTest is PoolBase {
         assertApproxEqAbs(paid, 1e18, 10);
         assertLe(paid, 1e18);
         _moveTo(105); // inside
-        assertFalse(orders.getBatch(id).filled);
+        assertFalse(orders.getOrderbook(id).filled);
         _moveTo(110); // through
-        Orderbook.Batch memory b = orders.getBatch(id);
+        Orderbook.TickOrderbook memory b = orders.getOrderbook(id);
         assertTrue(b.filled);
         assertApproxEqRel(b.proceeds, _worth(paid, 100), 1e6); // within 1e-12
 
@@ -176,9 +176,9 @@ contract OrderbookTest is PoolBase {
     function test_buyFillsAsThePriceFalls() public {
         (uint256 id, uint256 paid) = _place(ana, -100, false, 1e18);
         _moveTo(-95);
-        assertFalse(orders.getBatch(id).filled);
+        assertFalse(orders.getOrderbook(id).filled);
         _moveTo(-101);
-        Orderbook.Batch memory b = orders.getBatch(id);
+        Orderbook.TickOrderbook memory b = orders.getOrderbook(id);
         assertTrue(b.filled);
         assertApproxEqRel(_worth(b.proceeds, -100), paid, 1e6);
         (uint256 amount0, uint256 amount1) = _cancel(ana, id); // cancelling a filled order pays it
@@ -190,16 +190,16 @@ contract OrderbookTest is PoolBase {
     function test_boundaries() public {
         (uint256 up,) = _place(ana, 100, true, 1e18);
         _moveTo(109);
-        assertFalse(orders.getBatch(up).filled);
+        assertFalse(orders.getOrderbook(up).filled);
         _moveTo(110);
-        assertTrue(orders.getBatch(up).filled);
+        assertTrue(orders.getOrderbook(up).filled);
 
         (uint256 down,) = _place(ana, 50, false, 1e18);
         _moveTo(51);
-        assertFalse(orders.getBatch(down).filled);
+        assertFalse(orders.getOrderbook(down).filled);
         _moveTo(50);
         assertEq(_tick(), 49);
-        assertTrue(orders.getBatch(down).filled);
+        assertTrue(orders.getOrderbook(down).filled);
     }
 
     /// @dev The pool's tick is already the range's lower end, but some of the order is still to fill.
@@ -207,7 +207,7 @@ contract OrderbookTest is PoolBase {
         (uint256 id,) = _place(ana, -100, false, 1e18);
         _moveToPrice(TickMath.getSqrtPriceAtTick(-100) + 1e24);
         assertEq(_tick(), -100);
-        assertFalse(orders.getBatch(id).filled);
+        assertFalse(orders.getOrderbook(id).filled);
         (uint256 amount0, uint256 amount1) = _cancel(ana, id);
         assertGt(amount0, 0.9e18);
         assertGt(amount1, 1e15);
@@ -216,7 +216,7 @@ contract OrderbookTest is PoolBase {
     function test_comingBackDoesNotUndoAFill() public {
         (uint256 id,) = _place(ana, 100, true, 1e18);
         _moveTo(120);
-        uint256 proceeds = orders.getBatch(id).proceeds;
+        uint256 proceeds = orders.getOrderbook(id).proceeds;
         _moveTo(0);
         _moveTo(120);
         (uint256 amount0, uint256 amount1) = orders.claim(id, ana);
@@ -229,7 +229,7 @@ contract OrderbookTest is PoolBase {
         (uint256 id, uint256 paid) = _place(ana, 100, true, 1e18);
         _moveTo(108);
         _moveTo(50);
-        assertFalse(orders.getBatch(id).filled);
+        assertFalse(orders.getOrderbook(id).filled);
         (uint256 amount0, uint256 amount1) = _cancel(ana, id);
         assertGt(amount0, paid); // fees from the way down
         assertGt(amount1, 0); // and from the way up
@@ -298,13 +298,13 @@ contract OrderbookTest is PoolBase {
         _moveTo(109);
         (uint256 buyBelow,) = _place(ben, 90, false, 1e18);
         _moveTo(110);
-        assertTrue(orders.getBatch(sell).filled);
+        assertTrue(orders.getOrderbook(sell).filled);
         (uint256 buy,) = _place(ben, 100, false, 1e18); // the range the sell order was at
         _moveTo(95);
-        assertTrue(orders.getBatch(buy).filled);
-        assertFalse(orders.getBatch(buyBelow).filled);
+        assertTrue(orders.getOrderbook(buy).filled);
+        assertFalse(orders.getOrderbook(buyBelow).filled);
         _moveTo(90);
-        assertTrue(orders.getBatch(buyBelow).filled);
+        assertTrue(orders.getOrderbook(buyBelow).filled);
     }
 
     function test_aSwapClearsAtMostMaxRangesAndAnyoneCanFinish() public {
@@ -315,7 +315,7 @@ contract OrderbookTest is PoolBase {
         }
         _moveTo(500);
         for (uint256 i; i < ids.length; ++i) {
-            assertEq(orders.getBatch(ids[i]).filled, i < max, "nearest first");
+            assertEq(orders.getOrderbook(ids[i]).filled, i < max, "nearest first");
         }
         vm.prank(ben);
         assertEq(orders.clear(key, 2), 2);
@@ -337,10 +337,10 @@ contract OrderbookTest is PoolBase {
         }
         _moveTo(500);
         _moveTo(0);
-        assertFalse(orders.getBatch(last).filled);
+        assertFalse(orders.getOrderbook(last).filled);
         assertEq(orders.clear(key, 100), 0);
         _moveTo(500);
-        assertTrue(orders.getBatch(last).filled);
+        assertTrue(orders.getOrderbook(last).filled);
     }
 
     function test_theNextSwapFinishesTheRest() public {
@@ -350,9 +350,9 @@ contract OrderbookTest is PoolBase {
             (last,) = _place(ana, int24(100 + 10 * int256(i)), true, 1e18);
         }
         _moveTo(500);
-        assertFalse(orders.getBatch(last).filled);
+        assertFalse(orders.getOrderbook(last).filled);
         _moveTo(499);
-        assertTrue(orders.getBatch(last).filled);
+        assertTrue(orders.getOrderbook(last).filled);
     }
 
     function test_refusesWhatThePriceHasReached() public {
@@ -420,9 +420,9 @@ contract OrderbookTest is PoolBase {
         return PoolKey(a, b, FEE, SPACING, IHooks(address(orders)));
     }
 
-    function test_theWholeOrderCountsNotTheBatch() public {
+    function test_theWholeOrderCountsNotTheOrderbook() public {
         (uint256 id,) = _place(ana, 100, true, 1e18);
-        _tooSmall(100, true, 1000); // ben's, however large the batch is
+        _tooSmall(100, true, 1000); // ben's, however large the tick orderbook is
         _place(ana, 100, true, 1000); // but ana can add a little to their own
         _cancel(ana, id);
         vm.prank(ana);
@@ -576,7 +576,7 @@ contract OrderbookTest is PoolBase {
         assertEq(key.currency1.balanceOf(ana) - had1, received, "paid at once");
         assertGt(received, 1e18);
         assertApproxEqAbs(paid, 100e18, 100);
-        Orderbook.Batch memory b = orders.getBatch(id);
+        Orderbook.TickOrderbook memory b = orders.getOrderbook(id);
         assertFalse(b.filled);
         (uint256 resting,) = _amounts(b.liquidity, 100);
         // What was swapped, at a price between the edge and where it started, and what rests are all of it.
@@ -585,7 +585,7 @@ contract OrderbookTest is PoolBase {
         assertGt(received, swapped * 1.0095e18 / 1e18);
 
         _moveTo(110);
-        assertTrue(orders.getBatch(id).filled);
+        assertTrue(orders.getOrderbook(id).filled);
         (uint256 amount0, uint256 amount1) = orders.claim(id, ana);
         assertEq(amount0, 0);
         assertGt(amount1, _worth(resting, 100));
@@ -600,7 +600,7 @@ contract OrderbookTest is PoolBase {
         assertGt(received, 1e18);
         assertApproxEqAbs(paid, 100e18, 100);
         _moveTo(-101);
-        assertTrue(orders.getBatch(id).filled);
+        assertTrue(orders.getOrderbook(id).filled);
         (uint256 amount0, uint256 amount1) = orders.claim(id, ana);
         assertGt(amount0, 1e18);
         assertEq(amount1, 0);
@@ -615,7 +615,7 @@ contract OrderbookTest is PoolBase {
             uint256 side = i / 4;
             _moveToPrice(side == 0 ? at - 1 : side == 1 ? at : at + 1);
             (uint256 id,,) = _swapAndPlace(ana, 100, sell, 200e18);
-            assertFalse(orders.getBatch(id).filled);
+            assertFalse(orders.getOrderbook(id).filled);
             (uint256 amount0, uint256 amount1) = _cancel(ana, id);
             assertEq(sell ? amount1 : amount0, 0, "needed both");
             vm.revertToState(snap);
@@ -628,7 +628,7 @@ contract OrderbookTest is PoolBase {
         assertEq(id, 0);
         assertEq(paid, 1e18);
         assertGt(received, 1e18); // the price is about 1.01
-        assertEq(orders.lastBatch(), 0);
+        assertEq(orders.lastOrderbook(), 0);
         assertGt(_tick(), 100);
     }
 
@@ -661,7 +661,7 @@ contract OrderbookTest is PoolBase {
         _moveTo(105);
         uint256 snap = vm.snapshotState();
         (uint256 id, uint256 all,) = _swapAndPlace(ana, 100, true, 100e18);
-        (uint256 resting,) = _amounts(orders.getBatch(id).liquidity, 100);
+        (uint256 resting,) = _amounts(orders.getOrderbook(id).liquidity, 100);
         uint256 swapped = all - resting;
         vm.revertToState(snap);
 
@@ -687,9 +687,9 @@ contract OrderbookTest is PoolBase {
         (uint256 near,) = _place(ben, -20, false, 1e18);
         (uint256 far,) = _place(ben, -200, false, 1e18);
         (uint256 id,, uint256 received) = _swapAndPlace(ana, -100, true, 1000e18);
-        assertTrue(orders.getBatch(near).filled);
-        assertFalse(orders.getBatch(far).filled);
-        assertFalse(orders.getBatch(id).filled);
+        assertTrue(orders.getOrderbook(near).filled);
+        assertFalse(orders.getOrderbook(far).filled);
+        assertFalse(orders.getOrderbook(id).filled);
         assertGt(received, 1e18);
         (uint256 amount0,) = orders.claim(near, ben);
         assertGt(amount0, 1e18);
@@ -721,7 +721,7 @@ contract OrderbookTest is PoolBase {
         assertLe(paid, amount);
         uint256 resting;
         if (id != 0) {
-            (uint256 a0, uint256 a1) = _amounts(orders.getBatch(id).liquidity, tick);
+            (uint256 a0, uint256 a1) = _amounts(orders.getOrderbook(id).liquidity, tick);
             resting = sell ? a0 : a1;
             assertApproxEqAbs(paid, amount, 1e12, "left some behind"); // rounding of one unit of liquidity
             assertTrue(sell ? _tick() < tick : _tick() >= tick + SPACING, "in range");
@@ -878,8 +878,8 @@ contract PoolHandler is PoolBase {
     }
 
     function _filled() internal view returns (uint256 n) {
-        for (uint256 id = 1; id <= orders.lastBatch(); ++id) {
-            if (orders.getBatch(id).filled) ++n;
+        for (uint256 id = 1; id <= orders.lastOrderbook(); ++id) {
+            if (orders.getOrderbook(id).filled) ++n;
         }
     }
 
@@ -891,15 +891,15 @@ contract PoolHandler is PoolBase {
     }
 
     function close(uint256 w, uint256 i, bool byClaim) external {
-        if (orders.lastBatch() == 0) return;
-        _closeOne(1 + i % orders.lastBatch(), who[w % 3], byClaim);
+        if (orders.lastOrderbook() == 0) return;
+        _closeOne(1 + i % orders.lastOrderbook(), who[w % 3], byClaim);
         check();
     }
 
     function _closeOne(uint256 id, address by, bool byClaim) internal {
         uint128 mine = orders.liquidityOf(id, by);
         if (mine == 0) return;
-        Orderbook.Batch memory b = orders.getBatch(id);
+        Orderbook.TickOrderbook memory b = orders.getOrderbook(id);
         uint256 had0 = key.currency0.balanceOf(by);
         uint256 had1 = key.currency1.balanceOf(by);
         uint256 a0;
@@ -917,16 +917,16 @@ contract PoolHandler is PoolBase {
         assertEq(orders.liquidityOf(id, by), 0);
     }
 
-    /// @dev Compared with every batch ever made: shares add up, open ones are findable, nothing crossed is forgotten.
-    /// @return crossed Open batches the price is past. Only a swap past `MAX_RANGES` may leave any.
+    /// @dev Compared with every tick orderbook ever made: shares add up, open ones are findable, nothing crossed is forgotten.
+    /// @return crossed Open tick orderbooks the price is past. Only a swap past `MAX_RANGES` may leave any.
     function check() public view returns (uint256 crossed) {
         int24 tick = _tick();
         (bool foundUp, int24 up) = orders.nearest(pool, true, SPACING);
         (bool foundDown, int24 down) = orders.nearest(pool, false, SPACING);
         bool anyUp;
         bool anyDown;
-        for (uint256 id = 1; id <= orders.lastBatch(); ++id) {
-            Orderbook.Batch memory b = orders.getBatch(id);
+        for (uint256 id = 1; id <= orders.lastOrderbook(); ++id) {
+            Orderbook.TickOrderbook memory b = orders.getOrderbook(id);
             uint256 sum;
             for (uint256 i; i < 3; ++i) {
                 uint128 one = orders.liquidityOf(id, who[i]);
@@ -941,7 +941,7 @@ contract PoolHandler is PoolBase {
             }
             assertEq(sum, b.liquidity, "open shares");
             if (b.liquidity == 0) continue;
-            assertEq(orders.openBatch(pool, b.zeroForOne, b.tick), id, "findable");
+            assertEq(orders.openOrderbook(pool, b.zeroForOne, b.tick), id, "findable");
             bytes32 position = keccak256(
                 abi.encodePacked(address(orders), b.tick, b.tick + SPACING, bytes32(uint256(b.zeroForOne ? 1 : 0)))
             );
@@ -964,7 +964,7 @@ contract PoolHandler is PoolBase {
 
     /// @dev Everyone can always leave, in any order, and only rounding dust is left behind.
     function exitAll() external {
-        uint256 n = orders.lastBatch();
+        uint256 n = orders.lastOrderbook();
         for (uint256 id = n; id != 0; --id) {
             for (uint256 i; i < 3; ++i) {
                 _closeOne(id, who[(i + id) % 3], i == 1);
@@ -1054,7 +1054,7 @@ contract OrderbookReentrancyTest is PoolBase {
         assertEq(owner.swaps(), 1);
         t0.setHook(address(0));
 
-        assertTrue(orders.getBatch(id).filled);
+        assertTrue(orders.getOrderbook(id).filled);
         (, uint256 a) = orders.claim(id, ana);
         assertGt(a, 1e18);
         if (placing) {
