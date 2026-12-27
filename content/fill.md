@@ -17,6 +17,15 @@ To pay in ETH, send exactly `amountIn`. What isn't used comes back in the same t
 
 `fill` leaves nothing in the book. To leave the rest waiting as an order, use [`place`](trade.md).
 
+## All or nothing
+
+Call `fillAll` with the same inputs. It trades all of `amountIn` within your limit, or reverts with `NotAllFilled` and you lose only gas.
+
+- **A tiny remainder can be left.** If what is left is too little to buy one unit of the output, it counts as filled and isn't taken. `paid` says exactly how much was used.
+- **`amountIn` is an exact amount here**, so sending the largest number to mean "as much as possible" reverts. Use `fill` for that.
+- **It must fit in one transaction**, so a trade that needs more than 256 price levels reverts.
+- **It works with flash fills.** Your callback runs only if everything trades.
+
 ## What it costs
 
 A fill at one price uses about 150,000 gas, whether it fills one order or thousands. Each extra price level adds about 16,000 gas when prices are close together, and up to about 24,000 when they are far apart.

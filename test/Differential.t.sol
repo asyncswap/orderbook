@@ -162,7 +162,8 @@ contract AsyncSwapDifferential is Test {
             uint256 k = a.kind % 8;
             // `price` also picks the order for claims and cancels, and `who` sometimes makes the amount dust.
             if (k < 4) h.place(a.who, a.isBuy, a.amount, a.price, a.who);
-            else if (k < 6) h.fill(a.who, a.isBuy, a.amount, a.price, a.who);
+            else if (k == 4) h.fill(a.who, a.isBuy, a.amount, a.price, a.who);
+            else if (k == 5) h.fillAll(a.who, a.isBuy, a.amount, a.price, a.who);
             else if (k == 6) h.claim(a.price);
             else h.cancel(a.price);
             h.check();

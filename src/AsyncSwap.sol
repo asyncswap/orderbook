@@ -94,6 +94,7 @@ contract AsyncSwap is IUnlockCallback {
     );
 
     error OrderTooSmall();
+    error NotAllFilled();
     error WrongAmountArrived();
     error AmountTooLarge();
     error ZeroAddress();
@@ -188,17 +189,23 @@ contract AsyncSwap is IUnlockCallback {
         Claims claims,
         bytes calldata data
     ) external payable returns (uint256 paid, uint256 received) {
-        Settlement memory s = _settlement(base, quote, isBuy, claims);
-        s.data = data;
-        if (msg.value != (s.input.isAddressZero() && !s.payClaims && data.length == 0 ? amountIn : 0)) {
-            revert WrongValue();
-        }
-        (paid, received,) = _match(
-            Order(msg.sender, base, quote, isBuy, uint128(Math.min(amountIn, MAX_AMOUNT)), limit, s.receiveClaims, 0)
-        );
-        (s.paid, s.received) = (paid, received);
-        if (paid != 0) _run(s);
-        _refund(paid);
+        uint128 amount = uint128(Math.min(amountIn, MAX_AMOUNT));
+        return _fill(Order(msg.sender, base, quote, isBuy, amount, limit, false, 0), amountIn, claims, data, false);
+    }
+
+    /// @notice Like `fill`, but trades all of `amountIn` or reverts `NotAllFilled`. What is left may only be too little to
+    ///         buy one unit of the output at the last price reached. It is not taken.
+    function fillAll(
+        Currency base,
+        Currency quote,
+        bool isBuy,
+        uint256 amountIn,
+        uint256 limit,
+        Claims claims,
+        bytes calldata data
+    ) external payable returns (uint256 paid, uint256 received) {
+        uint128 amount = _toAmount(amountIn);
+        return _fill(Order(msg.sender, base, quote, isBuy, amount, limit, false, 0), amountIn, claims, data, true);
     }
 
     // ------------------------------------------------------------------ claims
@@ -282,6 +289,29 @@ contract AsyncSwap is IUnlockCallback {
         return uint128(amount);
     }
 
+    /// @dev Trades `order` and leaves nothing waiting. With `all`, reverts unless what is left is too little to trade at
+    ///      the last price reached.
+    function _fill(Order memory order, uint256 amountIn, Claims claims, bytes calldata data, bool all)
+        private
+        returns (uint256 paid, uint256 received)
+    {
+        Settlement memory s = _settlement(order.base, order.quote, order.isBuy, claims);
+        s.data = data;
+        if (msg.value != (s.input.isAddressZero() && !s.payClaims && data.length == 0 ? amountIn : 0)) {
+            revert WrongValue();
+        }
+        uint256 last;
+        (paid, received,, last) = _match(order);
+        if (all) {
+            if (paid == 0) revert NotAllFilled();
+            uint256 more = Book.convert(!order.isBuy, order.amount - paid, last, Math.Rounding.Floor);
+            if (more != 0) revert NotAllFilled();
+        }
+        (s.paid, s.received) = (paid, received);
+        if (paid != 0) _run(s);
+        _refund(paid);
+    }
+
     /// @dev Trades `order`, then leaves in it what waits.
     function _place(Order memory order) private returns (uint256 received, uint256 returned) {
         if (order.owner == address(0)) revert ZeroAddress();
@@ -290,7 +320,7 @@ contract AsyncSwap is IUnlockCallback {
 
         uint256 paid;
         bool stopped;
-        (paid, received, stopped) = _match(order);
+        (paid, received, stopped,) = _match(order);
         uint256 left = order.amount - paid;
         if (stopped || !_canWait(order, left)) {
             // Waiting at a price the book still trades at, or with too little to be worth filling, helps nobody.
@@ -314,8 +344,9 @@ contract AsyncSwap is IUnlockCallback {
 
     /// @dev Spends up to `order.amount` at `order.price` or better. Each level fills at its own price. Payments round up
     ///      here and proceeds round down in `_claim`, so the orders of a level are never owed more than was paid for them.
-    ///      `stopped` means there is more to trade with, past `MAX_LEVELS`.
-    function _match(Order memory order) private returns (uint256 paid, uint256 received, bool stopped) {
+    ///      `stopped` means there is more to trade with, past `MAX_LEVELS`. `last` is the last price within the limit that
+    ///      it reached, or zero.
+    function _match(Order memory order) private returns (uint256 paid, uint256 received, bool stopped, uint256 last) {
         bool isBuy = order.isBuy;
         Book.Side storage side = _books[order.base][order.quote][!isBuy];
         for (uint256 levels;; ++levels) {
@@ -323,6 +354,7 @@ contract AsyncSwap is IUnlockCallback {
             if (!found) break;
             uint256 price = Book.toPrice(!isBuy, slot);
             if (isBuy ? price > order.price : price < order.price) break;
+            last = price;
             uint256 amount = Book.convert(!isBuy, order.amount - paid, price, Math.Rounding.Floor);
             if (amount == 0) break;
             if (levels == MAX_LEVELS) {
@@ -423,7 +455,7 @@ contract AsyncSwap is IUnlockCallback {
         }
         if (s.data.length != 0) IFiller(s.account).onFill(s.input, s.output, s.paid, s.received, s.data);
         if (s.paid != 0 && s.payClaims) {
-            // `account` is the caller of `place` or `fill`, so nobody can spend another's approval.
+            // `account` is the caller of `place`, `fill` or `fillAll`, so nobody can spend another's approval.
             poolManager.transferFrom(s.account, address(this), s.input.toId(), s.paid);
         } else if (s.paid != 0) {
             // Anything short of `paid` leaves this contract in debt to the PoolManager, which reverts.

@@ -31,7 +31,7 @@ ETH is the zero address, as in Uniswap v4. The zero address always means the cha
 
 Amounts waiting are in what those orders pay: base for sell orders, quote for buy orders.
 
-To quote a trade, simulate `fill` with `eth_call`.
+To quote a trade, simulate `fill` with `eth_call`. `fillAll` reverts instead if the book can't take the whole amount.
 
 ## Keep the order
 
@@ -84,6 +84,6 @@ hookData = abi.encode(owner, base, price, receiveClaims);
 
 - Swapping the two tokens, which opens a different book.
 - Using the token's decimals for `price` instead of the formula above.
-- Sending ETH that doesn't match: `place` needs exactly `amount`, and `fill` needs exactly `amountIn`, or none for a flash fill or when paying in claims. Anything else reverts with `WrongValue`.
+- Sending ETH that doesn't match: `place` needs exactly `amount`, and `fill` and `fillAll` need exactly `amountIn`, or none for a flash fill or when paying in claims. Anything else reverts with `WrongValue`.
 - Showing only token balances to someone who trades in claims. Add their PoolManager `balanceOf`.
 - Waiting for proceeds without calling `claim`.

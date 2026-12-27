@@ -1,6 +1,6 @@
-![Async Swap](docs/assets/async-swap-banner.png)
+![Async Swap: an order book on Uniswap v4](content/assets/async-swap-banner.png)
 
-# Async Swap
+# Orderbook
 
 An on-chain order book for trading any size, peer to peer.
 
@@ -29,6 +29,7 @@ The contract is [`src/AsyncSwap.sol`](src/AsyncSwap.sol), and the queues and pri
 | --- | --- | --- |
 | `place(base, quote, isBuy, amount, price, claims)` | Maker | Trades what it can, and leaves the rest in the book |
 | `fill(base, quote, isBuy, amountIn, limit, claims, data)` | Anyone | Trades with the book and leaves nothing in it |
+| `fillAll(base, quote, isBuy, amountIn, limit, claims, data)` | Anyone | The same, but trades all of `amountIn` or nothing |
 | `claim(order)` | Anyone | Pays the order's owner for what has sold |
 | `cancel(order, asClaims)` | Maker | Returns what is left and pays what has sold |
 | `redeem(currency, amount)` | Anyone | Turns your PoolManager claims into tokens or ETH |
@@ -107,9 +108,9 @@ concolity explore --only Differential
 concolity coverage
 ```
 
-The contract is **unaudited** and not deployed. The guides are in [`docs/`](docs), and [`site/`](site) builds them into a
+The contract is **unaudited** and not deployed. The guides are in [`content/`](content), and [`docs/`](docs) builds them into a
 website. The earlier protocol, v2, its deployments and its audits are in
 [asyncswap/contracts](https://github.com/asyncswap/contracts).
 
-If the contract is being exploited, see [Whitehat Safe Harbor](docs/safe-harbor.md): where to send rescued funds, and the
+If the contract is being exploited, see [Whitehat Safe Harbor](content/safe-harbor.md): where to send rescued funds, and the
 agreement we plan to adopt.

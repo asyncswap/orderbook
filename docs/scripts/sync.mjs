@@ -1,8 +1,8 @@
 // Assemble the site's generated pages from the repository before `vocs dev` / `vocs build`:
-//   - docs/*.md                          -> generated src/pages/
+//   - content/*.md                       -> generated src/pages/
 //   - audit/AUDIT_SCOPE.md                -> src/pages/audit/scope.md
 //   - `forge doc` (NatSpec in src/)       -> src/pages/reference/src/ + src/generated/reference-sidebar.ts
-// docs/ and audit/ stay the source of truth; everything written here is git-ignored.
+// content/ and audit/ stay the source of truth; everything written here is git-ignored.
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,15 +17,14 @@ const blob = 'https://github.com/asyncswap/orderbook/blob/main/'
 // Repository file -> site route, for every page the site publishes.
 const routes = {
   'README.md': '/',
-  'docs/trade.md': '/trade',
-  'docs/fill.md': '/fill',
-  'docs/integrate.md': '/integrate',
-  'docs/scripts.md': '/scripts',
-  'docs/protocol.md': '/protocol',
-  'docs/deployments.md': '/deployments',
-  'docs/governance.md': '/governance',
-  'docs/security.md': '/security',
-  'docs/safe-harbor.md': '/security/safe-harbor',
+  'content/trade.md': '/trade',
+  'content/fill.md': '/fill',
+  'content/integrate.md': '/integrate',
+  'content/scripts.md': '/scripts',
+  'content/protocol.md': '/protocol',
+  'content/deployments.md': '/deployments',
+  'content/security.md': '/security',
+  'content/safe-harbor.md': '/security/safe-harbor',
   'audit/AUDIT_SCOPE.md': '/audit/scope',
 }
 
@@ -36,8 +35,7 @@ const descriptions = {
   '/integrate': 'Prices, pairs, read calls, the events that rebuild the book, Uniswap hook data and common mistakes.',
   '/scripts': 'One script per step: deploy, create a pool, place, swap, fill, claim, cancel and redeem.',
   '/protocol': 'How one fill clears thousands of orders, where the money is held, and how amounts round.',
-  '/deployments': 'Not deployed yet. Testnet addresses of the previous version, and faucets.',
-  '/governance': 'The ASWAP governance token: one address on Base, Ethereum, Optimism and Unichain, fixed 1B supply, bridging routes, delegation and voting, permits and migration from the previous token.',
+  '/deployments': 'Not deployed yet, on any network. Testnet faucets.',
   '/security': 'What you trust, how reentrancy is handled, how it is tested, known limits and how to report a problem. Unaudited.',
   '/security/safe-harbor': 'SEAL Whitehat Safe Harbor: scope, bounty terms, on-chain registration and how whitehats rescue funds during an active exploit.',
   '/audit/scope': 'The files to review, what must always hold, and what is accepted. No audit has started.',
@@ -55,7 +53,7 @@ function rewriteLinks(markdown, source) {
     const [path, anchor] = target.split('#')
     const file = posix.normalize(posix.join(posix.dirname(source), path))
     const hash = anchor ? `#${anchor}` : ''
-    if (bang && file.startsWith('docs/assets/')) return `${bang}[${text}](/assets/${file.slice('docs/assets/'.length)})`
+    if (bang && file.startsWith('content/assets/')) return `${bang}[${text}](/assets/${file.slice('content/assets/'.length)})`
     if (routes[file]) return `[${text}](${routes[file]}${hash})`
     return `${bang}[${text}](${blob}${file}${hash})`
   })
@@ -74,7 +72,7 @@ function syncGuides() {
     writeFileSync(out, front + rewriteLinks(readFileSync(join(repo, file), 'utf8'), file))
   }
   reset(join(site, 'public/assets'))
-  cpSync(join(repo, 'docs/assets'), join(site, 'public/assets'), { recursive: true })
+  cpSync(join(repo, 'content/assets'), join(site, 'public/assets'), { recursive: true })
 }
 
 const groupNames = { src: 'Contracts', 'src/interfaces': 'Interfaces', 'src/libraries': 'Libraries', 'src/types': 'Types' }
@@ -87,7 +85,7 @@ const route = (path) => path.replace(kind, '$1')
 function syncReference() {
   const out = mkdtempSync(join(tmpdir(), 'forge-doc-'))
   try {
-    // An explicit --out keeps forge from writing its scaffold into docs/.
+    // An explicit --out keeps forge from writing its scaffold into the repository.
     execFileSync('forge', ['doc', '--out', out], { cwd: repo, stdio: ['ignore', 'ignore', 'inherit'] })
 
     const target = join(pages, 'reference/src')

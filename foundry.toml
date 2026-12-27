@@ -18,3 +18,7 @@ fail_on_revert = true
 runs = 256
 depth = 500
 fail_on_revert = true
+
+# `forge doc` defaults to docs/, which is the docs site: keep its scaffold out of there.
+[doc]
+out = "cache/doc"

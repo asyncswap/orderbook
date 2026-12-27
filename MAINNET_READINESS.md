@@ -9,7 +9,7 @@
 - [ ] Confirm the values that can never change: the PoolManager, the fee recipient, and each token's minimum (about $1 of
       each chain's USDC or USDG).
 - [ ] Adopt Safe Harbor **before** accepting deposits, because nobody can pause the contract: decide the open terms, then
-      register it ([`docs/safe-harbor.md`](docs/safe-harbor.md)). Add each address as soon as it is deployed.
+      register it ([`content/safe-harbor.md`](content/safe-harbor.md)). Add each address as soon as it is deployed.
 - [ ] Deploy to mainnet, verify the source, and check `poolManager()` and `feeRecipient()` on chain.
 
 | | PoolManager |
