@@ -31,12 +31,12 @@ never protects whoever started the exploit.
 
 ### Accounts in scope
 
-Chains use CAIP-2 ids. Each chain lists one contract, `LiquidityOrderbook`: user funds sit in its pool positions and PoolManager claims.
+Chains use CAIP-2 ids. Each chain lists one contract, `Orderbook`: user funds sit in its pool positions and PoolManager claims.
 Add a chain once the contract is deployed there.
 
 | Chain | CAIP-2 | Accounts | Child contract scope |
 | --- | --- | --- | --- |
-| Unichain | `eip155:130` | `LiquidityOrderbook`, after mainnet deployment | `None` |
+| Unichain | `eip155:130` | `Orderbook`, after mainnet deployment | `None` |
 | Robinhood Chain | `eip155:4663` | same | `None` |
 | Arc | `eip155:5042` | same | `None` |
 | Base | `eip155:8453` | same | `None` |
@@ -63,11 +63,11 @@ the result with `getDetails()`.
 
 ### What a rescue looks like
 
-`LiquidityOrderbook` has no owner, pause or upgrade, so the team can't stop an exploit. A rescue means reaching the funds before
+`Orderbook` has no owner, pause or upgrade, so the team can't stop an exploit. A rescue means reaching the funds before
 the attacker does, usually with the same bug, and sending them to the recovery Safe. That makes this agreement the main
 protection once an exploit has begun.
 
-- **Where the funds are:** waiting orders are liquidity in Uniswap v4 pools, in positions owned by `LiquidityOrderbook`.
+- **Where the funds are:** waiting orders are liquidity in Uniswap v4 pools, in positions owned by `Orderbook`.
   Filled orders and fees are PoolManager ERC-6909 claims it owns. A claim's id is the token's address as a number, and ETH
   is 0.
 - **What to send:** tokens or ETH. The Safe can also receive the claims themselves, which is faster if time is short, but

@@ -5,6 +5,7 @@ dist/
 # Written by scripts/sync.mjs on every dev/build run
 src/generated/
 src/pages/protocol.md
+src/pages/comparison.md
 src/pages/audit/
 src/pages/security.md
 src/pages/security/

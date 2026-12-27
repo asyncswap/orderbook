@@ -4,7 +4,7 @@
 
 ## What you trust
 
-- **The LiquidityOrderbook code.** It can't be upgraded or paused. A bug can't be patched, only replaced by a new deployment.
+- **The Orderbook code.** It can't be upgraded or paused. A bug can't be patched, only replaced by a new deployment.
 - **Uniswap v4's PoolManager**, which holds every deposit.
 - **The tokens you trade.** An issuer that can freeze or block an address can do it here too. A blocked owner can still cancel into PoolManager claims and leave, and nobody else's order is affected.
 
@@ -21,7 +21,7 @@ A swap that fills orders never moves their tokens or calls their owners. It keep
 
 ## How it is tested
 
-All of it is in [`test/LiquidityOrderbook.t.sol`](../test/LiquidityOrderbook.t.sol), and runs with a token and with ETH.
+All of it is in [`test/Orderbook.t.sol`](../test/Orderbook.t.sol), and runs with a token and with ETH.
 
 | Test | What it checks |
 | --- | --- |

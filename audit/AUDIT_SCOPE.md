@@ -7,7 +7,7 @@ frozen here before an audit begins.
 
 | File | Lines | What it does |
 | --- | --- | --- |
-| [`src/LiquidityOrderbook.sol`](../src/LiquidityOrderbook.sol) | 495 | Orders, batches, fees, payouts and the Uniswap v4 hook |
+| [`src/Orderbook.sol`](../src/Orderbook.sol) | 495 | Orders, batches, fees, payouts and the Uniswap v4 hook |
 
 Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolManager` and libraries, and OpenZeppelin's
 `SafeERC20`.

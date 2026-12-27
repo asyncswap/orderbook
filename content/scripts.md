@@ -35,7 +35,7 @@ The PoolManager and dollar token come from [`script/Chains.sol`](../script/Chain
 `TOKEN` is the other token, or the zero address for ETH, and `PRICE` is dollars per token:
 
 ```sh
-LIQUIDITY_ORDERBOOK=0x… TOKEN=0x… PRICE=3000 forge script script/01_CreatePool.s.sol $WALLET
+ORDERBOOK=0x… TOKEN=0x… PRICE=3000 forge script script/01_CreatePool.s.sol $WALLET
 ```
 
 Set `PRICE` to the market price, because the first swaps profit from any difference. `POOL_FEE` and `TICK_SPACING` are optional: 500 (0.05%) and 10. The pool starts with no liquidity.

@@ -1,0 +1,47 @@
+# Compared with other hooks
+
+OpenZeppelin and Uniswap have each published a limit order hook for Uniswap v4. All three use the same idea: an order is liquidity one tick spacing wide, and the hook removes it once the price has gone through.
+
+None is best at everything. Orderbook is built for swaps that run into many orders. OpenZeppelin's is cheaper to place and claim, works with more pairs, and has had audits.
+
+| | Orderbook | [OpenZeppelin `LimitOrderHook`](https://github.com/OpenZeppelin/uniswap-hooks/blob/b5f10574f943911635754dd76ed6ce95858b7d93/src/general/LimitOrderHook.sol) | [Uniswap `LimitOrder` example](https://github.com/Uniswap/v4-periphery/blob/1ca56ab7abc456a46e08b6ca6180bd68ec6a4770/contracts/hooks/examples/LimitOrder.sol) |
+| --- | --- | --- | --- |
+| What it is | A contract to deploy | A base contract to build on | An example from 2024, for an older v4 interface |
+| Audits | None | Reports for v1.1.0. The code has changed since | None that we know of |
+| Pairs | One side must be USDC | Any two ERC-20 tokens | Any two ERC-20 tokens |
+| ETH | Yes | No | No |
+| Price already in the range | `swapAndPlace` trades, then rests the remainder | Reverts | Reverts |
+| Ranges cleared by one swap | At most 8. The rest wait, and can turn back | All of them | All of them |
+| Smallest order | A minimum in USDC | None | None |
+| Fees when you cancel | Your share | Your share | Go to those who stay, unless you are the last |
+| Joining a range that has earned fees | Works, and you get none of the earlier fees | The same | Can revert with `InRange` |
+| Who can collect a filled order | Anyone, always to its owner | Its owner, to any address | Its owner, to any address |
+
+## Gas
+
+What each transaction costs, after refunds:
+
+| | Orderbook | OpenZeppelin | Uniswap example |
+| --- | --- | --- | --- |
+| Place, first at a range | 418,000 | 342,000 | 306,000 |
+| Place, joining others | 170,000 | 156,000 | 143,000 |
+| Claim | 109,000 | 93,000 | 82,000 |
+| Cancel | 140,000 | 129,000 | 129,000 |
+| Swap that meets no orders | 144,000 | 142,000 | 142,000 |
+| Swap over 20,000 empty ticks | 189,000 | 231,000 | 9,165,000 |
+| Swap through 1 range with orders | 320,000 | 326,000 | 331,000 |
+| Swap through 8 | 1,308,000 | 1,290,000 | 1,158,000 |
+| Swap through 50 | 3,334,000 | 7,082,000 | 6,128,000 |
+| Swap through 200 | 10,979,000 | 27,796,000 | 23,930,000 |
+
+In all three, the number of orders in a range makes no real difference to a swap.
+
+Past 8 ranges Orderbook is cheaper because it does less: it clears 8 and leaves the rest for the next swap or for `clear`. Someone pays for those later, and until then their fills aren't final.
+
+## How we measured
+
+- One pool for each hook, with two 18-decimal tokens, a 0.05% fee and a tick spacing of 10. The same background liquidity, order sizes and price moves.
+- The same v4-core and compiler settings for all three: Solidity 0.8.26, optimizer at 10,000 runs.
+- Each call is its own transaction. Every hook had already placed and filled orders, so one-time setup isn't counted.
+- The versions are the commits linked above, measured on 2026-12-27. We changed only the interfaces in Uniswap's example, so that it compiles with today's v4.
+- Gas on other networks and with other tokens will differ.
