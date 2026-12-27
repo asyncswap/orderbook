@@ -8,18 +8,18 @@ on:
     branches: [main]
     paths:
       - "src/**"
-      - "docs/**"
+      - "content/**"
       - "audit/**"
-      - "site/**"
+      - "docs/**"
       - "README.md"
       - "foundry.toml"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "src/**"
-      - "docs/**"
+      - "content/**"
       - "audit/**"
-      - "site/**"
+      - "docs/**"
       - "README.md"
       - "foundry.toml"
       - ".github/workflows/docs.yml"
@@ -54,11 +54,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       - name: Install site dependencies
-        working-directory: site
+        working-directory: docs
         run: bun install --frozen-lockfile
 
       - name: Build the site
-        working-directory: site
+        working-directory: docs
         env:
           DOCS_BASE_URL: https://docs.asyncswap.org
         run: |

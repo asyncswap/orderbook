@@ -27,7 +27,6 @@ export default defineConfig({
     { text: 'How it works', link: '/protocol' },
     { text: 'Contracts', link: '/reference' },
     { text: 'Deployments', link: '/deployments' },
-    { text: 'Governance', link: '/governance' },
     { text: 'App', link: 'https://app.asyncswap.org' },
   ],
   socials: [{ icon: 'github', link: 'https://github.com/asyncswap/orderbook' }],
@@ -44,7 +43,7 @@ export default defineConfig({
     },
     { text: 'How it works', link: '/protocol' },
     { text: 'Deployments', link: '/deployments' },
-    { text: 'Governance', link: '/governance' },
+    { text: 'Governance', link: 'https://github.com/asyncswap/contracts/blob/main/content/governance.md' },
     {
       text: 'Security',
       items: [
