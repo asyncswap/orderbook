@@ -109,6 +109,15 @@ abstract contract PoolBase is Test {
         return orders.place{value: value}(key, tick, zeroForOne, amount);
     }
 
+    function _swapAndPlace(address who, int24 tick, bool zeroForOne, uint256 amount)
+        internal
+        returns (uint256 batch, uint256 paid, uint256 received)
+    {
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
+        vm.prank(who);
+        return orders.swapAndPlace{value: value}(key, tick, zeroForOne, amount);
+    }
+
     function _cancel(address who, uint256 batch) internal returns (uint256, uint256) {
         vm.prank(who);
         return orders.cancel(batch, false);
@@ -555,6 +564,176 @@ contract LiquidityOrderbookTest is PoolBase {
         }
     }
 
+    // ---------------------------------------------------------- swap, then rest
+
+    /// @dev The price is inside the range. Selling pushes it out below, and the rest waits there as currency0 only.
+    function test_sellSwapsToTheEdgeAndRestsTheRest() public {
+        _moveTo(105);
+        uint256 had0 = key.currency0.balanceOf(ana);
+        uint256 had1 = key.currency1.balanceOf(ana);
+        (uint256 id, uint256 paid, uint256 received) = _swapAndPlace(ana, 100, true, 100e18);
+        assertEq(_tick(), 99);
+        assertEq(had0 - key.currency0.balanceOf(ana), paid);
+        assertEq(key.currency1.balanceOf(ana) - had1, received, "paid at once");
+        assertGt(received, 1e18);
+        assertApproxEqAbs(paid, 100e18, 100);
+        LiquidityOrderbook.Batch memory b = orders.getBatch(id);
+        assertFalse(b.filled);
+        (uint256 resting,) = _amounts(b.liquidity, 100);
+        // What was swapped, at a price between the edge and where it started, and what rests are all of it.
+        uint256 swapped = paid - resting;
+        assertGt(swapped, 1e18);
+        assertGt(received, swapped * 1.0095e18 / 1e18);
+
+        _moveTo(110);
+        assertTrue(orders.getBatch(id).filled);
+        (uint256 amount0, uint256 amount1) = orders.claim(id, ana);
+        assertEq(amount0, 0);
+        assertGt(amount1, _worth(resting, 100));
+    }
+
+    function test_buySwapsToTheEdgeAndRestsTheRest() public {
+        _moveTo(-95);
+        uint256 had0 = key.currency0.balanceOf(ana);
+        (uint256 id, uint256 paid, uint256 received) = _swapAndPlace(ana, -100, false, 100e18);
+        assertEq(_tick(), -90);
+        assertEq(key.currency0.balanceOf(ana) - had0, received);
+        assertGt(received, 1e18);
+        assertApproxEqAbs(paid, 100e18, 100);
+        _moveTo(-101);
+        assertTrue(orders.getBatch(id).filled);
+        (uint256 amount0, uint256 amount1) = orders.claim(id, ana);
+        assertGt(amount0, 1e18);
+        assertEq(amount1, 0);
+    }
+
+    /// @dev Both ends, and one step either side of them. None may leave a remainder in a range that needs both.
+    function test_swapsFromEveryEdge() public {
+        for (uint256 i; i < 12; ++i) {
+            uint256 snap = vm.snapshotState();
+            bool sell = i % 2 == 0;
+            uint160 at = TickMath.getSqrtPriceAtTick(i % 4 < 2 ? int24(100) : int24(110));
+            uint256 side = i / 4;
+            _moveToPrice(side == 0 ? at - 1 : side == 1 ? at : at + 1);
+            (uint256 id,,) = _swapAndPlace(ana, 100, sell, 200e18);
+            assertFalse(orders.getBatch(id).filled);
+            (uint256 amount0, uint256 amount1) = _cancel(ana, id);
+            assertEq(sell ? amount1 : amount0, 0, "needed both");
+            vm.revertToState(snap);
+        }
+    }
+
+    function test_smallOrderSwapsInFullAndRestsNothing() public {
+        _moveTo(105);
+        (uint256 id, uint256 paid, uint256 received) = _swapAndPlace(ana, 100, true, 1e18);
+        assertEq(id, 0);
+        assertEq(paid, 1e18);
+        assertGt(received, 1e18); // the price is about 1.01
+        assertEq(orders.lastBatch(), 0);
+        assertGt(_tick(), 100);
+    }
+
+    /// @dev With the price not there yet, it does what `place` does.
+    function test_withoutReachingItOnlyRests() public {
+        uint256 snap = vm.snapshotState();
+        (uint256 id, uint256 paid) = _place(ana, 100, true, 1e18);
+        uint128 liquidity = orders.liquidityOf(id, ana);
+        vm.revertToState(snap);
+        (uint256 id2, uint256 paid2, uint256 received) = _swapAndPlace(ana, 100, true, 1e18);
+        assertEq(id2, id);
+        assertEq(paid2, paid);
+        assertEq(received, 0);
+        assertEq(orders.liquidityOf(id2, ana), liquidity);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
+        vm.prank(ben);
+        orders.swapAndPlace(key, -100, false, 1);
+    }
+
+    /// @dev Its swap would pay one unit and buy nothing.
+    function test_refusesToPayForNothing() public {
+        _moveTo(105);
+        vm.prank(ana);
+        vm.expectRevert(LiquidityOrderbook.OrderTooSmall.selector);
+        orders.swapAndPlace{value: key.currency0.isAddressZero() ? 1 : 0}(key, 100, true, 1);
+    }
+
+    /// @dev What can't rest stays with its owner, unless it adds to an order that is large enough.
+    function test_leavesARemainderTooSmallToRest() public {
+        _moveTo(105);
+        uint256 snap = vm.snapshotState();
+        (uint256 id, uint256 all,) = _swapAndPlace(ana, 100, true, 100e18);
+        (uint256 resting,) = _amounts(orders.getBatch(id).liquidity, 100);
+        uint256 swapped = all - resting;
+        vm.revertToState(snap);
+
+        uint256 had = key.currency0.balanceOf(ana);
+        uint256 paid;
+        (id, paid,) = _swapAndPlace(ana, 100, true, swapped + MIN / 2);
+        assertEq(id, 0);
+        assertApproxEqAbs(paid, swapped, 10);
+        assertEq(had - key.currency0.balanceOf(ana), paid);
+        assertEq(address(orders).balance, 0);
+
+        (id,) = _place(ana, 100, true, 1e18);
+        _moveTo(105);
+        uint128 before = orders.liquidityOf(id, ana);
+        uint256 again;
+        (again,,) = _swapAndPlace(ana, 100, true, 100e18);
+        assertEq(again, id);
+        assertGt(orders.liquidityOf(id, ana), before);
+    }
+
+    /// @dev Its own swap is one the PoolManager doesn't tell the hook about.
+    function test_itsSwapFillsTheOrdersItCrosses() public {
+        (uint256 near,) = _place(ben, -20, false, 1e18);
+        (uint256 far,) = _place(ben, -200, false, 1e18);
+        (uint256 id,, uint256 received) = _swapAndPlace(ana, -100, true, 1000e18);
+        assertTrue(orders.getBatch(near).filled);
+        assertFalse(orders.getBatch(far).filled);
+        assertFalse(orders.getBatch(id).filled);
+        assertGt(received, 1e18);
+        (uint256 amount0,) = orders.claim(near, ben);
+        assertGt(amount0, 1e18);
+        _moveTo(0);
+        orders.claim(id, ana);
+        _cancel(ben, far);
+        assertLe(_held(key.currency0) + _held(key.currency1), 100);
+    }
+
+    function test_swapAndPlaceRefusesWhatPlaceDoes() public {
+        vm.startPrank(ana);
+        vm.expectRevert(LiquidityOrderbook.MisalignedTick.selector);
+        orders.swapAndPlace(key, 101, true, 1e18);
+        vm.expectRevert(LiquidityOrderbook.WrongValue.selector);
+        orders.swapAndPlace{value: 1}(key, 100, false, 1e18);
+        PoolKey memory other = key;
+        other.hooks = IHooks(address(0));
+        vm.expectRevert(LiquidityOrderbook.WrongPool.selector);
+        orders.swapAndPlace(other, 100, true, 1e18);
+        vm.stopPrank();
+    }
+
+    /// @dev The promise: at worst the end of the range it stops at, less the pool's fee and a unit of rounding.
+    function testFuzz_swapIsNeverWorseThanTheEdge(int24 from, int24 at, bool sell, uint96 size) public {
+        _moveTo(int24(bound(from, -500, 500)));
+        int24 tick = int24(bound(at, -50, 50)) * SPACING;
+        uint256 amount = bound(size, 1e13, 1e24);
+        (uint256 id, uint256 paid, uint256 received) = _swapAndPlace(ana, tick, sell, amount);
+        assertLe(paid, amount);
+        uint256 resting;
+        if (id != 0) {
+            (uint256 a0, uint256 a1) = _amounts(orders.getBatch(id).liquidity, tick);
+            resting = sell ? a0 : a1;
+            assertApproxEqAbs(paid, amount, 1e12, "left some behind"); // rounding of one unit of liquidity
+            assertTrue(sell ? _tick() < tick : _tick() >= tick + SPACING, "in range");
+        }
+        if (received == 0) return;
+        uint256 edge = TickMath.getSqrtPriceAtTick(sell ? tick : tick + SPACING);
+        uint256 worth = (paid - resting) * (1e6 - FEE) / 1e6;
+        worth = sell ? worth * edge / 2 ** 96 * edge / 2 ** 96 : worth * 2 ** 96 / edge * 2 ** 96 / edge;
+        assertGe(received + 10, worth, "worse than the edge");
+    }
+
     function test_swapCostDoesNotGrowWithOrders() public {
         uint256[3] memory sizes = [uint256(1), 10, 100];
         uint256[3] memory gas;
@@ -622,6 +801,8 @@ contract PoolHandler is PoolBase {
     uint256 public cancels;
     uint256 public capped;
     uint256 public refused;
+    uint256 public swapped;
+    uint256 public both;
 
     constructor(bool eth) {
         _deploy(eth);
@@ -645,6 +826,38 @@ contract PoolHandler is PoolBase {
             ++refused;
         }
         check();
+    }
+
+    /// @dev Anywhere near the price: short of it, inside or past it.
+    function swapAndPlace(uint256 w, int256 at, bool zeroForOne, uint256 amount) external {
+        int24 tick = (_tick() / SPACING + int24(bound(at, -12, 12))) * SPACING;
+        if (tick > 300 || tick < -300) return;
+        amount = bound(amount >> 8, 1, 9.99e12) * 10 ** (amount % 11);
+        address by = who[w % 3];
+        uint256 had0 = key.currency0.balanceOf(by);
+        uint256 had1 = key.currency1.balanceOf(by);
+        uint256 before = _filled();
+        uint256 crossed = check();
+        bool traded;
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? amount : 0;
+        vm.prank(by);
+        try orders.swapAndPlace{value: value}(key, tick, zeroForOne, amount) returns (
+            uint256 id, uint256 paid, uint256 received
+        ) {
+            assertLe(paid, amount, "took too much");
+            assertEq(key.currency0.balanceOf(by) + (zeroForOne ? paid : 0), had0 + (zeroForOne ? 0 : received));
+            assertEq(key.currency1.balanceOf(by) + (zeroForOne ? 0 : paid), had1 + (zeroForOne ? received : 0));
+            traded = received != 0;
+            if (traded) ++swapped;
+            if (received != 0 && id != 0) ++both;
+        } catch (bytes memory why) {
+            assertEq(bytes4(why), LiquidityOrderbook.OrderTooSmall.selector);
+            assertLt(amount, 2.2e12, "refused a large enough order");
+        }
+        uint256 now_ = _filled() - before;
+        if (!traded) assertLe(check(), crossed, "crossed without a swap"); // some can be left from a capped one
+        else if (now_ != orders.MAX_RANGES()) assertEq(check(), 0, "its swap left a crossed order");
+        else check();
     }
 
     function move(int256 to, uint256 past) external {
@@ -860,9 +1073,10 @@ contract LiquidityOrderbookInvariants is Test {
     function setUp() public {
         h = new PoolHandler(_eth());
         targetContract(address(h));
-        bytes4[] memory f = new bytes4[](6);
+        bytes4[] memory f = new bytes4[](8);
         (f[0], f[1], f[2]) = (h.place.selector, h.place.selector, h.move.selector);
         (f[3], f[4], f[5]) = (h.move.selector, h.close.selector, h.clear.selector);
+        (f[6], f[7]) = (h.swapAndPlace.selector, h.swapAndPlace.selector);
         targetSelector(FuzzSelector(address(h), f));
     }
 

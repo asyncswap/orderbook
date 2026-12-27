@@ -11,6 +11,26 @@
 
 Orders at the same range and side share one batch. They split its proceeds and fees by size, not by who came first. Fees earned before you join stay with those who were already there.
 
+## If the price is already there
+
+`place` only waits. It refuses a range the price has reached, with `PriceAlreadyThere`.
+
+`swapAndPlace(key, tick, zeroForOne, amount)` trades first and rests what is left. You only need the token you sell.
+
+For example, ETH is at $3,000 and you sell 10 ETH from $2,999 to $3,002:
+
+1. **Swap.** It sells ETH into the pool until the price is just below $2,999. You get the USDC at once.
+2. **Rest.** The range is now entirely above the price, so what is left waits there as ETH only.
+3. **Fill.** It sells when the price rises back through the range.
+
+Buying works the same way, up to the top of the range.
+
+- **If everything trades** before the price gets there, nothing rests, and `batch` is 0.
+- **A remainder below the minimum isn't taken.** It stays in your wallet, or comes back with ETH.
+- **The end of the range is your limit**, before fees. The swap pays the pool's LP fee, so what trades right at the end nets slightly less than that price.
+- **If the price hasn't reached the range**, it does the same as `place`.
+- **Your swap can fill other orders** on its way, up to 8 ranges, like any swap.
+
 ## Compared with book orders
 
 | | Book order (`AsyncSwap`) | Liquidity order (`LiquidityOrderbook`) |

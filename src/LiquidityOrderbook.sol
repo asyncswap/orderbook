@@ -61,6 +61,7 @@ contract LiquidityOrderbook is IUnlockCallback {
 
     enum Action {
         Place,
+        SwapAndPlace,
         Close,
         Clear
     }
@@ -81,6 +82,10 @@ contract LiquidityOrderbook is IUnlockCallback {
     mapping(PoolId => mapping(bool zeroForOne => mapping(uint256 word => uint256))) private _ranges;
 
     event OrderPlaced(uint256 indexed batch, address indexed owner, uint128 liquidity, uint256 paid);
+    /// @notice `owner` traded at once, before resting anything. What it paid includes the pool's fee.
+    event OrderSwapped(
+        PoolId indexed pool, address indexed owner, int24 tick, bool zeroForOne, uint256 paid, uint256 received
+    );
     event BatchOpened(uint256 indexed batch, PoolId indexed pool, int24 tick, bool zeroForOne);
     event BatchFilled(uint256 indexed batch, uint256 proceeds);
     /// @notice An order was paid out, filled or not. Amounts include fees.
@@ -124,17 +129,23 @@ contract LiquidityOrderbook is IUnlockCallback {
         payable
         returns (uint256 batch, uint256 paid)
     {
-        if (address(key.hooks) != address(this)) revert WrongPool();
-        if (tick % key.tickSpacing != 0) revert MisalignedTick();
-        bool isEth = zeroForOne && key.currency0.isAddressZero();
-        if (msg.value != (isEth ? amount : 0)) revert WrongValue();
-        bytes memory result =
-            poolManager.unlock(abi.encode(Action.Place, abi.encode(key, tick, zeroForOne, amount, msg.sender)));
-        (batch, paid) = abi.decode(result, (uint256, uint256));
-        if (msg.value > paid) {
-            (bool ok,) = msg.sender.call{value: msg.value - paid}("");
-            if (!ok) revert RefundFailed();
-        }
+        (batch, paid,) = _open(Action.Place, key, tick, zeroForOne, amount);
+    }
+
+    /// @notice Like `place`, but if the price has already reached the range, first swap in the pool until it is just past
+    ///         the far side, then rest what is left there. That needs only the currency you sell.
+    ///         The pool's price is never worse than the end of the range it stops at, but the swap pays the pool's fee,
+    ///         which can take what you get slightly below it.
+    ///         What is left isn't taken if it is too small to rest.
+    /// @return batch Identifies the order that rests, or 0 if none does.
+    /// @return paid What was taken, for both the swap and the order.
+    /// @return received What the swap bought. It is sent to you at once.
+    function swapAndPlace(PoolKey calldata key, int24 tick, bool zeroForOne, uint256 amount)
+        external
+        payable
+        returns (uint256 batch, uint256 paid, uint256 received)
+    {
+        return _open(Action.SwapAndPlace, key, tick, zeroForOne, amount);
     }
 
     /// @notice Take your order out, whatever its state: proceeds if it filled, otherwise what it holds now, which is some
@@ -200,11 +211,24 @@ contract LiquidityOrderbook is IUnlockCallback {
 
     function unlockCallback(bytes calldata data) external onlyPoolManager returns (bytes memory) {
         (Action action, bytes memory args) = abi.decode(data, (Action, bytes));
-        if (action == Action.Place) {
+        if (action == Action.Place || action == Action.SwapAndPlace) {
             (PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner) =
                 abi.decode(args, (PoolKey, int24, bool, uint256, address));
-            (uint256 batch, uint256 paid) = _place(key, tick, zeroForOne, amount, owner);
-            return abi.encode(batch, paid);
+            uint256 batch;
+            uint256 paid;
+            uint256 received;
+            if (action == Action.SwapAndPlace) (paid, received) = _swap(key, tick, zeroForOne, amount, owner);
+            // After a swap, what can't rest is left with its owner. Without one, resting is all there is to do.
+            if (paid == 0 || _canRest(key, tick, zeroForOne, amount - paid, owner)) {
+                uint256 rested;
+                (batch, rested) = _rest(key, tick, zeroForOne, amount - paid, owner);
+                paid += rested;
+            }
+            if (batch == 0 && received == 0) revert OrderTooSmall(); // it would have paid for nothing
+            // Everything is recorded by now, so other code can run.
+            _collect(zeroForOne ? key.currency0 : key.currency1, owner, paid);
+            if (received != 0) poolManager.take(zeroForOne ? key.currency1 : key.currency0, owner, received);
+            return abi.encode(batch, paid, received);
         }
         if (action == Action.Clear) {
             (PoolKey memory key, uint256 maxRanges) = abi.decode(args, (PoolKey, uint256));
@@ -218,13 +242,68 @@ contract LiquidityOrderbook is IUnlockCallback {
         return abi.encode(amount0, amount1);
     }
 
-    function _place(PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner)
+    function _open(Action action, PoolKey calldata key, int24 tick, bool zeroForOne, uint256 amount)
+        private
+        returns (uint256 batch, uint256 paid, uint256 received)
+    {
+        if (address(key.hooks) != address(this)) revert WrongPool();
+        if (tick % key.tickSpacing != 0) revert MisalignedTick();
+        bool isEth = zeroForOne && key.currency0.isAddressZero();
+        if (msg.value != (isEth ? amount : 0)) revert WrongValue();
+        bytes memory result =
+            poolManager.unlock(abi.encode(action, abi.encode(key, tick, zeroForOne, amount, msg.sender)));
+        (batch, paid, received) = abi.decode(result, (uint256, uint256, uint256));
+        if (msg.value > paid) {
+            (bool ok,) = msg.sender.call{value: msg.value - paid}("");
+            if (!ok) revert RefundFailed();
+        }
+    }
+
+    /// @dev Swaps only if the price has reached the range, and stops one step past its far side: at the end itself, the
+    ///      pool's tick can still count as inside. Anything left over is then in a range that needs only the input.
+    function _swap(PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner)
+        private
+        returns (uint256 paid, uint256 received)
+    {
+        PoolId pool = key.toId();
+        (, int24 current,,) = poolManager.getSlot0(pool);
+        if (!_reached(current, tick, key.tickSpacing, zeroForOne)) return (0, 0);
+        uint160 limit = zeroForOne
+            ? TickMath.getSqrtPriceAtTick(tick) - 1
+            : TickMath.getSqrtPriceAtTick(tick + key.tickSpacing) + 1;
+        BalanceDelta delta = poolManager.swap(key, SwapParams(zeroForOne, -amount.toInt256(), limit), "");
+        (int128 input, int128 output) =
+            zeroForOne ? (delta.amount0(), delta.amount1()) : (delta.amount1(), delta.amount0());
+        (paid, received) = (uint128(-input), uint128(output));
+        emit OrderSwapped(pool, owner, tick, zeroForOne, paid, received);
+        // The PoolManager doesn't call a hook about its own swaps, so the orders this one filled are cleared here.
+        _clear(key, MAX_RANGES);
+    }
+
+    /// @dev Whether the price is inside the range or past it, so that an order there would trade at once.
+    function _reached(int24 current, int24 tick, int24 tickSpacing, bool zeroForOne) private pure returns (bool) {
+        return zeroForOne ? current >= tick : current < tick + tickSpacing;
+    }
+
+    /// @dev Whether `amount` more would make a large enough order.
+    function _canRest(PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner)
+        private
+        view
+        returns (bool)
+    {
+        uint128 liquidity = _liquidityFor(tick, tick + key.tickSpacing, zeroForOne, amount);
+        uint128 already = _positions[openBatch[key.toId()][zeroForOne][tick]][owner].liquidity;
+        return liquidity != 0 && _isLargeEnough(key, tick, zeroForOne, already + liquidity);
+    }
+
+    /// @dev Adds an order to the pool. The caller must collect what it returns as paid.
+    function _rest(PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner)
         private
         returns (uint256 id, uint256 paid)
     {
         PoolId pool = key.toId();
         (, int24 current,,) = poolManager.getSlot0(pool);
-        if (zeroForOne ? current >= tick : current < tick + key.tickSpacing) revert PriceAlreadyThere();
+        if (_reached(current, tick, key.tickSpacing, zeroForOne)) revert PriceAlreadyThere();
         uint128 liquidity = _liquidityFor(tick, tick + key.tickSpacing, zeroForOne, amount);
         if (liquidity == 0) revert OrderTooSmall();
 
@@ -247,8 +326,9 @@ contract LiquidityOrderbook is IUnlockCallback {
 
         paid = uint256(-int256(zeroForOne ? principal.amount0() : principal.amount1()));
         emit OrderPlaced(id, owner, liquidity, paid);
+    }
 
-        Currency input = zeroForOne ? key.currency0 : key.currency1;
+    function _collect(Currency input, address owner, uint256 paid) private {
         poolManager.sync(input);
         if (input.isAddressZero()) {
             poolManager.settle{value: paid}();
