@@ -27,9 +27,9 @@ If USDC is `currency0`, the price is upside down: tokens per dollar. The tick fa
 
 | Call | Returns |
 | --- | --- |
-| `getBatch(batch)` | The pool, range and side, whether it filled, its liquidity and its proceeds |
-| `liquidityOf(batch, owner)` | An owner's share of that liquidity |
-| `openBatch(poolId, zeroForOne, tick)` | The batch waiting at a range, or 0 |
+| `getOrderbook(orderbook)` | The pool, range and side, whether it filled, its liquidity and its proceeds |
+| `liquidityOf(orderbook, owner)` | An owner's share of that liquidity |
+| `openOrderbook(poolId, zeroForOne, tick)` | The orderbook waiting at a range, or 0 |
 | `nearest(poolId, zeroForOne, tickSpacing)` | The range the price would reach first on one side |
 | `usdc()`, `minimum()` | The dollar token, and the smallest order in it |
 
@@ -39,13 +39,13 @@ To see what an owner would receive now, fees included, simulate `cancel` from th
 
 | Event | Meaning |
 | --- | --- |
-| `BatchOpened(batch, pool, tick, zeroForOne)` | The first order at a range |
-| `OrderPlaced(batch, owner, liquidity, paid)` | An order, or an addition to one |
+| `OrderbookOpened(orderbook, pool, tick, zeroForOne)` | The first order at a range |
+| `OrderPlaced(orderbook, owner, liquidity, paid)` | An order, or an addition to one |
 | `OrderSwapped(pool, owner, tick, zeroForOne, paid, received)` | What `swapAndPlace` traded at once |
-| `BatchFilled(batch, proceeds)` | Every order in the batch is filled |
-| `OrderClosed(batch, owner, amount0, amount1)` | An owner was paid out and has left, by `claim` or `cancel` |
+| `OrderbookFilled(orderbook, proceeds)` | Every order in the orderbook is filled |
+| `OrderClosed(orderbook, owner, amount0, amount1)` | An owner was paid out and has left, by `claim` or `cancel` |
 
-There is no event per filled order. When a batch fills, each owner's part of `proceeds` is their liquidity divided by the batch's.
+There is no event per filled order. When an orderbook fills, each owner's part of `proceeds` is their liquidity divided by the orderbook's.
 
 ## Swap in these pools
 
@@ -55,6 +55,6 @@ Any router that supports hooked v4 pools works. Swaps need no hook data and the 
 
 - Using a tick that isn't a multiple of the tick spacing, which reverts with `MisalignedTick`.
 - Sending ETH that isn't exactly `amount`, or any with a token sale, which reverts with `WrongValue`.
-- Treating a range the price is inside as filled. Only `filled` in `getBatch` is final.
+- Treating a range the price is inside as filled. Only `filled` in `getOrderbook` is final.
 - Waiting for proceeds without calling `claim`.
-- Losing the batch number. Find it again in `OrderPlaced`, by owner.
+- Losing the orderbook number. Find it again in `OrderPlaced`, by owner.

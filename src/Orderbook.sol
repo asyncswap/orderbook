@@ -25,11 +25,11 @@ import {PoolKey} from "v4-core/types/PoolKey.sol";
 ///         range the price has not reached. When a swap takes the price all the way through, this hook removes the
 ///         liquidity in that same swap, so the price coming back can't undo the fill.
 ///
-/// @dev The hook owns the liquidity. Orders at the same range and side share one position, a batch, and split its proceeds
-///      and fees by liquidity. A swap therefore pays per range it crosses, not per order.
+/// @dev The hook owns the liquidity. Each range has its own orderbook on each side: one position that its orders share,
+///      splitting the proceeds and fees by liquidity. A swap therefore pays per range it crosses, not per order.
 ///
-///      Whether a batch is crossed depends only on the current tick, so there is no last tick to keep: the hook looks at
-///      the nearest batch on each side until one is not crossed.
+///      Whether an orderbook is crossed depends only on the current tick, so there is no last tick to keep: the hook looks at
+///      the nearest orderbook on each side until one is not crossed.
 contract Orderbook is IUnlockCallback {
     using SafeCast for uint256;
     using SafeERC20 for IERC20;
@@ -38,7 +38,8 @@ contract Orderbook is IUnlockCallback {
     /// @notice The most ranges one swap clears. Anyone can clear the rest with `clear`, and the next swap also does.
     uint256 public constant MAX_RANGES = 8;
 
-    struct Batch {
+    /// @dev The orderbook at one range, on one side.
+    struct TickOrderbook {
         PoolKey key;
         int24 tick; // the lower end of the range, which is one tick spacing wide
         bool zeroForOne; // sells currency0 as the price rises, or currency1 as it falls
@@ -51,7 +52,7 @@ contract Orderbook is IUnlockCallback {
 
     struct Position {
         uint128 liquidity;
-        uint256 feeGrowth0; // what the batch's was when `owed0` was last brought up to date
+        uint256 feeGrowth0; // what the orderbook's was when `owed0` was last brought up to date
         uint256 feeGrowth1;
         uint256 owed0;
         uint256 owed1;
@@ -71,23 +72,23 @@ contract Orderbook is IUnlockCallback {
     ///         cost more, tie up real money.
     uint256 public immutable minimum;
 
-    uint256 public lastBatch;
-    mapping(uint256 batch => Batch) private _batches;
-    mapping(uint256 batch => mapping(address owner => Position)) private _positions;
-    /// @dev The open batch at a range.
-    mapping(PoolId => mapping(bool zeroForOne => mapping(int24 tick => uint256 batch))) public openBatch;
-    /// @dev Ranges with an open batch, as a 256-ary tree of bitmaps. A lower slot is reached sooner.
+    uint256 public lastOrderbook;
+    mapping(uint256 orderbook => TickOrderbook) private _orderbooks;
+    mapping(uint256 orderbook => mapping(address owner => Position)) private _positions;
+    /// @dev The open orderbook at a range.
+    mapping(PoolId => mapping(bool zeroForOne => mapping(int24 tick => uint256 orderbook))) public openOrderbook;
+    /// @dev Ranges with an open orderbook, as a 256-ary tree of bitmaps. A lower slot is reached sooner.
     mapping(PoolId => mapping(bool zeroForOne => mapping(uint256 word => uint256))) private _ranges;
 
-    event OrderPlaced(uint256 indexed batch, address indexed owner, uint128 liquidity, uint256 paid);
+    event OrderPlaced(uint256 indexed orderbook, address indexed owner, uint128 liquidity, uint256 paid);
     /// @notice `owner` traded at once, before resting anything. What it paid includes the pool's fee.
     event OrderSwapped(
         PoolId indexed pool, address indexed owner, int24 tick, bool zeroForOne, uint256 paid, uint256 received
     );
-    event BatchOpened(uint256 indexed batch, PoolId indexed pool, int24 tick, bool zeroForOne);
-    event BatchFilled(uint256 indexed batch, uint256 proceeds);
+    event OrderbookOpened(uint256 indexed orderbook, PoolId indexed pool, int24 tick, bool zeroForOne);
+    event OrderbookFilled(uint256 indexed orderbook, uint256 proceeds);
     /// @notice An order was paid out, filled or not. Amounts include fees.
-    event OrderClosed(uint256 indexed batch, address indexed owner, uint256 amount0, uint256 amount1);
+    event OrderClosed(uint256 indexed orderbook, address indexed owner, uint256 amount0, uint256 amount1);
 
     error WrongPool();
     error NotUsdcPool();
@@ -120,14 +121,14 @@ contract Orderbook is IUnlockCallback {
     ///         there down to `tick` (currency1). The price must not have entered the range yet. The average price is the
     ///         geometric mean of the two ends, and the LP fees come on top.
     ///         Your whole order at the range, with what was there before, must be worth at least `minimum` USDC.
-    /// @return batch Identifies the order, with its owner. Placing again at the same range adds to it.
+    /// @return orderbook Identifies the order, with its owner. Placing again at the same range adds to it.
     /// @return paid What was taken: `amount`, less a little rounding.
     function place(PoolKey calldata key, int24 tick, bool zeroForOne, uint256 amount)
         external
         payable
-        returns (uint256 batch, uint256 paid)
+        returns (uint256 orderbook, uint256 paid)
     {
-        (batch, paid,) = _open(Action.Place, key, tick, zeroForOne, amount);
+        (orderbook, paid,) = _open(Action.Place, key, tick, zeroForOne, amount);
     }
 
     /// @notice Like `place`, but if the price has already reached the range, first swap in the pool until it is just past
@@ -135,13 +136,13 @@ contract Orderbook is IUnlockCallback {
     ///         The pool's price is never worse than the end of the range it stops at, but the swap pays the pool's fee,
     ///         which can take what you get slightly below it.
     ///         What is left isn't taken if it is too small to rest.
-    /// @return batch Identifies the order that rests, or 0 if none does.
+    /// @return orderbook Identifies the order that rests, or 0 if none does.
     /// @return paid What was taken, for both the swap and the order.
     /// @return received What the swap bought. It is sent to you at once.
     function swapAndPlace(PoolKey calldata key, int24 tick, bool zeroForOne, uint256 amount)
         external
         payable
-        returns (uint256 batch, uint256 paid, uint256 received)
+        returns (uint256 orderbook, uint256 paid, uint256 received)
     {
         return _open(Action.SwapAndPlace, key, tick, zeroForOne, amount);
     }
@@ -149,14 +150,14 @@ contract Orderbook is IUnlockCallback {
     /// @notice Take your order out, whatever its state: proceeds if it filled, otherwise what it holds now, which is some
     ///         of each currency if the price is inside the range. Fees are included.
     /// @param asClaims Receive PoolManager claims instead of tokens. They always arrive, even if a token refuses to pay you.
-    function cancel(uint256 batch, bool asClaims) external returns (uint256 amount0, uint256 amount1) {
-        return _close(batch, msg.sender, asClaims);
+    function cancel(uint256 orderbook, bool asClaims) external returns (uint256 amount0, uint256 amount1) {
+        return _close(orderbook, msg.sender, asClaims);
     }
 
     /// @notice Pay the owner of a filled order. Anyone can call it.
-    function claim(uint256 batch, address owner) external returns (uint256 amount0, uint256 amount1) {
-        if (!_batches[batch].filled) revert NotFilled();
-        return _close(batch, owner, false);
+    function claim(uint256 orderbook, address owner) external returns (uint256 amount0, uint256 amount1) {
+        if (!_orderbooks[orderbook].filled) revert NotFilled();
+        return _close(orderbook, owner, false);
     }
 
     /// @notice Finish clearing ranges the price has crossed, if a swap crossed more than `MAX_RANGES`.
@@ -184,15 +185,15 @@ contract Orderbook is IUnlockCallback {
 
     // ------------------------------------------------------------------- views
 
-    function getBatch(uint256 batch) external view returns (Batch memory) {
-        return _batches[batch];
+    function getOrderbook(uint256 orderbook) external view returns (TickOrderbook memory) {
+        return _orderbooks[orderbook];
     }
 
-    function liquidityOf(uint256 batch, address owner) external view returns (uint128) {
-        return _positions[batch][owner].liquidity;
+    function liquidityOf(uint256 orderbook, address owner) external view returns (uint128) {
+        return _positions[orderbook][owner].liquidity;
     }
 
-    /// @notice The open batch the price would reach first on one side.
+    /// @notice The open orderbook the price would reach first on one side.
     function nearest(PoolId pool, bool zeroForOne, int24 tickSpacing) public view returns (bool found, int24 tick) {
         mapping(uint256 => uint256) storage ranges = _ranges[pool][zeroForOne];
         uint256 path;
@@ -212,21 +213,21 @@ contract Orderbook is IUnlockCallback {
         if (action == Action.Place || action == Action.SwapAndPlace) {
             (PoolKey memory key, int24 tick, bool zeroForOne, uint256 amount, address owner) =
                 abi.decode(args, (PoolKey, int24, bool, uint256, address));
-            uint256 batch;
+            uint256 orderbook;
             uint256 paid;
             uint256 received;
             if (action == Action.SwapAndPlace) (paid, received) = _swap(key, tick, zeroForOne, amount, owner);
             // After a swap, what can't rest is left with its owner. Without one, resting is all there is to do.
             if (paid == 0 || _canRest(key, tick, zeroForOne, amount - paid, owner)) {
                 uint256 rested;
-                (batch, rested) = _rest(key, tick, zeroForOne, amount - paid, owner);
+                (orderbook, rested) = _rest(key, tick, zeroForOne, amount - paid, owner);
                 paid += rested;
             }
-            if (batch == 0 && received == 0) revert OrderTooSmall(); // it would have paid for nothing
+            if (orderbook == 0 && received == 0) revert OrderTooSmall(); // it would have paid for nothing
             // Everything is recorded by now, so other code can run.
             _collect(zeroForOne ? key.currency0 : key.currency1, owner, paid);
             if (received != 0) poolManager.take(zeroForOne ? key.currency1 : key.currency0, owner, received);
-            return abi.encode(batch, paid, received);
+            return abi.encode(orderbook, paid, received);
         }
         if (action == Action.Clear) {
             (PoolKey memory key, uint256 maxRanges) = abi.decode(args, (PoolKey, uint256));
@@ -234,7 +235,7 @@ contract Orderbook is IUnlockCallback {
         }
         (uint256 id, address to, bool asClaims) = abi.decode(args, (uint256, address, bool));
         (uint256 amount0, uint256 amount1) = _takeOut(id, to);
-        PoolKey memory k = _batches[id].key;
+        PoolKey memory k = _orderbooks[id].key;
         _pay(to, k.currency0, amount0, asClaims);
         _pay(to, k.currency1, amount1, asClaims);
         return abi.encode(amount0, amount1);
@@ -242,7 +243,7 @@ contract Orderbook is IUnlockCallback {
 
     function _open(Action action, PoolKey calldata key, int24 tick, bool zeroForOne, uint256 amount)
         private
-        returns (uint256 batch, uint256 paid, uint256 received)
+        returns (uint256 orderbook, uint256 paid, uint256 received)
     {
         if (address(key.hooks) != address(this)) revert WrongPool();
         if (tick % key.tickSpacing != 0) revert MisalignedTick();
@@ -250,7 +251,7 @@ contract Orderbook is IUnlockCallback {
         if (msg.value != (isEth ? amount : 0)) revert WrongValue();
         bytes memory result =
             poolManager.unlock(abi.encode(action, abi.encode(key, tick, zeroForOne, amount, msg.sender)));
-        (batch, paid, received) = abi.decode(result, (uint256, uint256, uint256));
+        (orderbook, paid, received) = abi.decode(result, (uint256, uint256, uint256));
         if (msg.value > paid) {
             (bool ok,) = msg.sender.call{value: msg.value - paid}("");
             if (!ok) revert RefundFailed();
@@ -290,7 +291,7 @@ contract Orderbook is IUnlockCallback {
         returns (bool)
     {
         uint128 liquidity = _liquidityFor(tick, tick + key.tickSpacing, zeroForOne, amount);
-        uint128 already = _positions[openBatch[key.toId()][zeroForOne][tick]][owner].liquidity;
+        uint128 already = _positions[openOrderbook[key.toId()][zeroForOne][tick]][owner].liquidity;
         return liquidity != 0 && _isLargeEnough(key, tick, zeroForOne, already + liquidity);
     }
 
@@ -305,20 +306,20 @@ contract Orderbook is IUnlockCallback {
         uint128 liquidity = _liquidityFor(tick, tick + key.tickSpacing, zeroForOne, amount);
         if (liquidity == 0) revert OrderTooSmall();
 
-        id = openBatch[pool][zeroForOne][tick];
+        id = openOrderbook[pool][zeroForOne][tick];
         if (id == 0) {
-            id = ++lastBatch;
-            openBatch[pool][zeroForOne][tick] = id;
-            (_batches[id].key, _batches[id].tick, _batches[id].zeroForOne) = (key, tick, zeroForOne);
+            id = ++lastOrderbook;
+            openOrderbook[pool][zeroForOne][tick] = id;
+            (_orderbooks[id].key, _orderbooks[id].tick, _orderbooks[id].zeroForOne) = (key, tick, zeroForOne);
             _mark(pool, zeroForOne, tick / key.tickSpacing);
-            emit BatchOpened(id, pool, tick, zeroForOne);
+            emit OrderbookOpened(id, pool, tick, zeroForOne);
         }
-        Batch storage batch = _batches[id];
-        // Fees so far belong to those already in the batch.
-        BalanceDelta principal = _modify(batch, int256(uint256(liquidity)));
+        TickOrderbook storage orderbook = _orderbooks[id];
+        // Fees so far belong to those already in the orderbook.
+        BalanceDelta principal = _modify(orderbook, int256(uint256(liquidity)));
         Position storage position = _positions[id][owner];
-        _accrue(batch, position);
-        batch.liquidity += liquidity;
+        _accrue(orderbook, position);
+        orderbook.liquidity += liquidity;
         position.liquidity += liquidity;
         if (!_isLargeEnough(key, tick, zeroForOne, position.liquidity)) revert OrderTooSmall();
 
@@ -336,28 +337,28 @@ contract Orderbook is IUnlockCallback {
         }
     }
 
-    function _close(uint256 batch, address owner, bool asClaims) private returns (uint256, uint256) {
-        if (_positions[batch][owner].liquidity == 0) revert NoOrder();
-        bytes memory result = poolManager.unlock(abi.encode(Action.Close, abi.encode(batch, owner, asClaims)));
+    function _close(uint256 orderbook, address owner, bool asClaims) private returns (uint256, uint256) {
+        if (_positions[orderbook][owner].liquidity == 0) revert NoOrder();
+        bytes memory result = poolManager.unlock(abi.encode(Action.Close, abi.encode(orderbook, owner, asClaims)));
         return abi.decode(result, (uint256, uint256));
     }
 
-    /// @dev Removes `owner` from a batch. What they are due is then held here as claims.
+    /// @dev Removes `owner` from an orderbook. What they are due is then held here as claims.
     function _takeOut(uint256 id, address owner) private returns (uint256 amount0, uint256 amount1) {
-        Batch storage batch = _batches[id];
+        TickOrderbook storage orderbook = _orderbooks[id];
         Position storage position = _positions[id][owner];
         uint128 liquidity = position.liquidity;
-        if (batch.filled) {
-            uint256 share = FullMath.mulDiv(batch.proceeds, liquidity, batch.liquidity);
-            (amount0, amount1) = batch.zeroForOne ? (uint256(0), share) : (share, uint256(0));
-            _accrue(batch, position);
+        if (orderbook.filled) {
+            uint256 share = FullMath.mulDiv(orderbook.proceeds, liquidity, orderbook.liquidity);
+            (amount0, amount1) = orderbook.zeroForOne ? (uint256(0), share) : (share, uint256(0));
+            _accrue(orderbook, position);
         } else {
-            BalanceDelta principal = _modify(batch, -int256(uint256(liquidity)));
+            BalanceDelta principal = _modify(orderbook, -int256(uint256(liquidity)));
             (amount0, amount1) = (uint128(principal.amount0()), uint128(principal.amount1()));
-            _mint(batch.key, amount0, amount1);
-            _accrue(batch, position);
-            batch.liquidity -= liquidity;
-            if (batch.liquidity == 0) _closeRange(batch);
+            _mint(orderbook.key, amount0, amount1);
+            _accrue(orderbook, position);
+            orderbook.liquidity -= liquidity;
+            if (orderbook.liquidity == 0) _closeRange(orderbook);
         }
         amount0 += position.owed0;
         amount1 += position.owed1;
@@ -365,7 +366,7 @@ contract Orderbook is IUnlockCallback {
         emit OrderClosed(id, owner, amount0, amount1);
     }
 
-    /// @dev Fills the batches the price has gone all the way through. Removing them doesn't move the price.
+    /// @dev Fills the orderbooks the price has gone all the way through. Removing them doesn't move the price.
     function _clear(PoolKey memory key, uint256 maxRanges) private returns (uint256 cleared) {
         PoolId pool = key.toId();
         (, int24 current,,) = poolManager.getSlot0(pool);
@@ -374,43 +375,43 @@ contract Orderbook is IUnlockCallback {
             while (cleared < maxRanges) {
                 (bool found, int24 tick) = nearest(pool, zeroForOne, key.tickSpacing);
                 if (!found || (zeroForOne ? current < tick + key.tickSpacing : current >= tick)) break;
-                _fill(openBatch[pool][zeroForOne][tick]);
+                _fill(openOrderbook[pool][zeroForOne][tick]);
                 ++cleared;
             }
         }
     }
 
     function _fill(uint256 id) private {
-        Batch storage batch = _batches[id];
-        BalanceDelta principal = _modify(batch, -int256(uint256(batch.liquidity)));
+        TickOrderbook storage orderbook = _orderbooks[id];
+        BalanceDelta principal = _modify(orderbook, -int256(uint256(orderbook.liquidity)));
         (uint256 amount0, uint256 amount1) = (uint128(principal.amount0()), uint128(principal.amount1()));
-        _mint(batch.key, amount0, amount1);
-        batch.proceeds = uint128(batch.zeroForOne ? amount1 : amount0); // there is none of the other
-        batch.filled = true;
-        _closeRange(batch);
-        emit BatchFilled(id, batch.proceeds);
+        _mint(orderbook.key, amount0, amount1);
+        orderbook.proceeds = uint128(orderbook.zeroForOne ? amount1 : amount0); // there is none of the other
+        orderbook.filled = true;
+        _closeRange(orderbook);
+        emit OrderbookFilled(id, orderbook.proceeds);
     }
 
-    /// @dev Changes a batch's liquidity in the pool, and credits the fees it had earned to those in it. Returns the rest of
+    /// @dev Changes an orderbook's liquidity in the pool, and credits the fees it had earned to those in it. Returns the rest of
     ///      what the pool owes or is owed, which the caller must settle.
-    function _modify(Batch storage batch, int256 change) private returns (BalanceDelta principal) {
-        PoolKey memory key = batch.key;
-        // The two sides can both have a batch at a range, so each has its own position.
-        bytes32 salt = bytes32(uint256(batch.zeroForOne ? 1 : 0));
+    function _modify(TickOrderbook storage orderbook, int256 change) private returns (BalanceDelta principal) {
+        PoolKey memory key = orderbook.key;
+        // The two sides can both have an orderbook at a range, so each has its own position.
+        bytes32 salt = bytes32(uint256(orderbook.zeroForOne ? 1 : 0));
         (BalanceDelta delta, BalanceDelta fees) = poolManager.modifyLiquidity(
-            key, ModifyLiquidityParams(batch.tick, batch.tick + key.tickSpacing, change, salt), ""
+            key, ModifyLiquidityParams(orderbook.tick, orderbook.tick + key.tickSpacing, change, salt), ""
         );
         principal = delta - fees;
         (uint256 fee0, uint256 fee1) = (uint128(fees.amount0()), uint128(fees.amount1()));
         _mint(key, fee0, fee1);
         unchecked {
-            if (fee0 != 0) batch.feeGrowth0 += FullMath.mulDiv(fee0, FixedPoint128.Q128, batch.liquidity);
-            if (fee1 != 0) batch.feeGrowth1 += FullMath.mulDiv(fee1, FixedPoint128.Q128, batch.liquidity);
+            if (fee0 != 0) orderbook.feeGrowth0 += FullMath.mulDiv(fee0, FixedPoint128.Q128, orderbook.liquidity);
+            if (fee1 != 0) orderbook.feeGrowth1 += FullMath.mulDiv(fee1, FixedPoint128.Q128, orderbook.liquidity);
         }
     }
 
-    function _accrue(Batch storage batch, Position storage position) private {
-        (uint256 growth0, uint256 growth1) = (batch.feeGrowth0, batch.feeGrowth1);
+    function _accrue(TickOrderbook storage orderbook, Position storage position) private {
+        (uint256 growth0, uint256 growth1) = (orderbook.feeGrowth0, orderbook.feeGrowth1);
         uint256 liquidity = position.liquidity;
         unchecked {
             position.owed0 += FullMath.mulDiv(growth0 - position.feeGrowth0, liquidity, FixedPoint128.Q128);
@@ -457,10 +458,10 @@ contract Orderbook is IUnlockCallback {
         return FullMath.mulDiv(amount, perUnit, b - a).toUint128();
     }
 
-    function _closeRange(Batch storage batch) private {
-        PoolId pool = batch.key.toId();
-        delete openBatch[pool][batch.zeroForOne][batch.tick];
-        _unmark(pool, batch.zeroForOne, batch.tick / batch.key.tickSpacing);
+    function _closeRange(TickOrderbook storage orderbook) private {
+        PoolId pool = orderbook.key.toId();
+        delete openOrderbook[pool][orderbook.zeroForOne][orderbook.tick];
+        _unmark(pool, orderbook.zeroForOne, orderbook.tick / orderbook.key.tickSpacing);
     }
 
     /// @dev Ticks in order, flipped for the side the price reaches from above, so the nearest is the lowest.

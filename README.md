@@ -23,8 +23,8 @@ The contract is [`src/Orderbook.sol`](src/Orderbook.sol).
 | --- | --- | --- |
 | `place(key, tick, zeroForOne, amount)` | Maker | Waits in a range the price hasn't reached |
 | `swapAndPlace(key, tick, zeroForOne, amount)` | Maker | Trades up to the end of the range first, then rests what is left |
-| `claim(batch, owner)` | Anyone | Pays the owner of a filled order |
-| `cancel(batch, asClaims)` | Maker | Returns what the order holds now, with its fees |
+| `claim(orderbook, owner)` | Anyone | Pays the owner of a filled order |
+| `cancel(orderbook, asClaims)` | Maker | Returns what the order holds now, with its fees |
 | `clear(key, maxRanges)` | Anyone | Finishes ranges a large swap left behind |
 
 - **A range** is one tick spacing wide. With a spacing of 10, that is about 0.1%.
