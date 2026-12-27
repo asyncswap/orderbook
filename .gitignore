@@ -9,7 +9,7 @@ coverage/
 .env
 .env.*
 
-# Dependencies of site/
+# Dependencies of docs/
 node_modules/
 
 # Local tools

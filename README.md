@@ -1,4 +1,4 @@
-![Async Swap](docs/assets/async-swap-banner.png)
+![Async Swap](content/assets/async-swap-banner.png)
 
 # Async Swap
 
@@ -106,9 +106,9 @@ concolity explore --only Differential
 concolity coverage
 ```
 
-The contract is **unaudited** and not deployed. The guides are in [`docs/`](docs), and [`site/`](site) builds them into a
+The contract is **unaudited** and not deployed. The guides are in [`content/`](content), and [`docs/`](docs) builds them into a
 website. The earlier protocol, v2, its deployments and its audits are in
 [asyncswap/contracts](https://github.com/asyncswap/contracts).
 
-If the contract is being exploited, see [Whitehat Safe Harbor](docs/safe-harbor.md): where to send rescued funds, and the
+If the contract is being exploited, see [Whitehat Safe Harbor](content/safe-harbor.md): where to send rescued funds, and the
 agreement we plan to adopt.
