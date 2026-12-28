@@ -10,6 +10,8 @@ None is best at everything. Orderbook is built for swaps that run into many orde
 | Audits | None | Reports for v1.1.0. The code has changed since | None that we know of |
 | Pairs | One side must be USDC | Any two ERC-20 tokens | Any two ERC-20 tokens |
 | ETH | Yes | No | No |
+| Fee on a filled order | 0.02% of its proceeds | None | None |
+| Pool fees | 0.05%, 0.3% or 1% | Any | Any |
 | Price already in the range | `swapAndPlace` trades, then rests the remainder | Reverts | Reverts |
 | Ranges cleared by one swap | At most 8. The rest wait, and can turn back | All of them | All of them |
 | Smallest order | A minimum in USDC | None | None |
@@ -25,7 +27,7 @@ What each transaction costs, after refunds:
 | --- | --- | --- | --- |
 | Place, first at a range | 418,000 | 342,000 | 306,000 |
 | Place, joining others | 170,000 | 156,000 | 143,000 |
-| Claim | 109,000 | 93,000 | 82,000 |
+| Claim | 114,000 | 93,000 | 82,000 |
 | Cancel | 140,000 | 129,000 | 129,000 |
 | Swap that meets no orders | 144,000 | 142,000 | 142,000 |
 | Swap over 20,000 empty ticks | 189,000 | 231,000 | 9,165,000 |
@@ -43,5 +45,5 @@ Past 8 ranges Orderbook is cheaper because it does less: it clears 8 and leaves 
 - One pool for each hook, with two 18-decimal tokens, a 0.05% fee and a tick spacing of 10. The same background liquidity, order sizes and price moves.
 - The same v4-core and compiler settings for all three: Solidity 0.8.26, optimizer at 10,000 runs.
 - Each call is its own transaction. Every hook had already placed and filled orders, so one-time setup isn't counted.
-- The versions are the commits linked above, measured on 2026-12-27. We changed only the interfaces in Uniswap's example, so that it compiles with today's v4.
+- The versions are the commits linked above, measured on 2026-12-27, and claiming from Orderbook again on 2026-12-28. We changed only the interfaces in Uniswap's example, so that it compiles with today's v4.
 - Gas on other networks and with other tokens will differ.

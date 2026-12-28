@@ -27,7 +27,8 @@ The PoolManager and dollar token come from [`script/Chains.sol`](../script/Chain
 
 - **`MINIMUM`** is in whole dollars, and is 10 if you leave it out.
 - **For another chain or token**, set `POOL_MANAGER` and `USDC`.
-- **All three are permanent.** A mistake means deploying again.
+- **The 0.02% fee goes to the Async Swap Safe**, `0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7`. It isn't on the testnets, so set `FEE_RECIPIENT` there.
+- **All of these are permanent.** A mistake means deploying again.
 - **Arc has two forms of USDC**, and pools use both. The table has the ERC-20 form, with 6 decimals. Set `USDC=0x0000000000000000000000000000000000000000` for the native form, with 18. One deployment takes pools of one form only.
 
 ## Create a pool
@@ -38,7 +39,7 @@ The PoolManager and dollar token come from [`script/Chains.sol`](../script/Chain
 ORDERBOOK=0x… TOKEN=0x… PRICE=3000 forge script script/01_CreatePool.s.sol $WALLET
 ```
 
-Set `PRICE` to the market price, because the first swaps profit from any difference. `POOL_FEE` and `TICK_SPACING` are optional: 500 (0.05%) and 10. The pool starts with no liquidity.
+Set `PRICE` to the market price, because the first swaps profit from any difference. `POOL_FEE` and `TICK_SPACING` are optional: 500 (0.05%) and 10. The fee can only be 500, 3000 (0.3%) or 10000 (1%). The pool starts with no liquidity.
 
 ## Set the pool
 
@@ -106,7 +107,7 @@ Anyone can run it for someone else by setting `OWNER`. It always pays the owner.
 NUMBER=1 forge script script/06_CancelOrder.s.sol $WALLET
 ```
 
-This takes out the whole order. Without `--broadcast`, it shows what you would get now. Set `AS_CLAIMS=true` to be paid in PoolManager claims, which always arrive, even if a token refuses to pay you.
+This takes out the whole order. Without `--broadcast`, it shows what you would get now. Set `AS_CLAIMS=true` to be paid in PoolManager claims, which reach you even if a token refuses to pay you.
 
 ## Clear ranges a swap left
 
@@ -117,3 +118,11 @@ forge script script/07_Clear.s.sol $WALLET
 ```
 
 `RANGES` is the most to clear, and is 50 if you leave it out.
+
+## Send the fees to the Safe
+
+```sh
+forge script script/08_CollectFees.s.sol $WALLET
+```
+
+Anyone can run it, and it always pays the fee recipient. It sends the dollar token's fees. For the others, set `CURRENCY` to the token, or to the zero address for ETH.

@@ -13,6 +13,8 @@ import {SqrtPriceMath} from "v4-core/libraries/SqrtPriceMath.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/libraries/TransientStateLibrary.sol";
+import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
+import {PoolDonateTest} from "v4-core/test/PoolDonateTest.sol";
 import {PoolModifyLiquidityTest} from "v4-core/test/PoolModifyLiquidityTest.sol";
 import {PoolSwapTest} from "v4-core/test/PoolSwapTest.sol";
 import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
@@ -27,7 +29,7 @@ abstract contract PoolBase is Test {
 
     int24 constant SPACING = 10;
     uint24 constant FEE = 500; // 0.05%
-    uint160 constant FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG;
+    uint160 constant FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
     uint256 constant MIN = 2e12; // of currency1, which stands in for USDC
 
     PoolManager pm;
@@ -40,6 +42,7 @@ abstract contract PoolBase is Test {
     PoolId pool;
     address ana = makeAddr("ana");
     address ben = makeAddr("ben");
+    address safe = makeAddr("safe");
 
     receive() external payable {}
 
@@ -60,7 +63,7 @@ abstract contract PoolBase is Test {
             IHooks(address(orders))
         );
         pool = key.toId();
-        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, MIN), at);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, MIN, safe), at);
         pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
         _fund(address(this));
         _fund(ana);
@@ -123,6 +126,23 @@ abstract contract PoolBase is Test {
         return orders.cancel(orderbook, false);
     }
 
+    /// @dev The fee on what an order got: 0.02%, rounded up.
+    function _fee(uint256 share) internal pure returns (uint256) {
+        return (share * 2 + 9999) / 10_000;
+    }
+
+    /// @dev Sends all fees to the Safe. What is then left in the contract isn't a fee.
+    function _collect() internal {
+        for (uint256 i; i < 2; ++i) {
+            Currency c = i == 0 ? key.currency0 : key.currency1;
+            uint256 had = c.balanceOf(safe);
+            uint256 due = orders.fees(c);
+            assertEq(orders.collect(c), due);
+            assertEq(c.balanceOf(safe) - had, due, "collected");
+            assertEq(orders.fees(c), 0);
+        }
+    }
+
     function _held(Currency c) internal view returns (uint256) {
         return pm.balanceOf(address(orders), c.toId());
     }
@@ -167,10 +187,51 @@ contract OrderbookTest is PoolBase {
         (uint256 amount0, uint256 amount1) = orders.claim(id, ana); // by anyone
         assertEq(amount0, 0);
         assertEq(t1.balanceOf(ana) - had, amount1);
-        // It earned the pool's 0.05% on what it sold.
-        assertApproxEqRel(amount1 - b.proceeds, uint256(b.proceeds) * FEE / (1e6 - FEE), 1e12);
+        // It earned the pool's 0.05% on what it sold, and paid 0.02% of what it got.
+        assertEq(orders.fees(key.currency1), _fee(b.proceeds));
+        assertApproxEqRel(amount1 + _fee(b.proceeds) - b.proceeds, uint256(b.proceeds) * FEE / (1e6 - FEE), 1e12);
         vm.expectRevert(Orderbook.NoOrder.selector);
         orders.claim(id, ana);
+    }
+
+    /// @dev Only what filled pays the fee, and anyone can send it on, but only to the Safe.
+    function test_theFeeGoesToTheSafe() public {
+        (uint256 up,) = _place(ana, 100, true, 1e18);
+        (uint256 down,) = _place(ana, -100, false, 1e18);
+        (uint256 half,) = _place(ana, 200, true, 1e18);
+        _moveTo(205);
+        _cancel(ana, half); // only part of it sold
+        assertEq(orders.fees(key.currency0) + orders.fees(key.currency1), 0);
+
+        uint256 sold = orders.getOrderbook(up).proceeds;
+        orders.claim(up, ana);
+        _moveTo(-101);
+        uint256 bought = orders.getOrderbook(down).proceeds;
+        vm.prank(ana);
+        orders.cancel(down, true); // in claims, and it still pays
+        assertEq(orders.fees(key.currency1), _fee(sold));
+        assertEq(orders.fees(key.currency0), _fee(bought));
+
+        assertEq(orders.feeRecipient(), safe);
+        vm.prank(ben);
+        orders.collect(key.currency1);
+        assertEq(key.currency1.balanceOf(safe), _fee(sold));
+        assertEq(orders.fees(key.currency0), _fee(bought)); // the other is still there
+        _collect();
+        assertEq(orders.collect(key.currency0), 0);
+        assertLe(_held(key.currency0) + _held(key.currency1), 100);
+    }
+
+    function test_needsAFeeRecipient() public {
+        address at = address(uint160(uint256(0x96) << 152) | FLAGS);
+        vm.expectRevert();
+        this.deployTo(at, address(0));
+        this.deployTo(at, safe);
+        assertEq(Orderbook(at).feeRecipient(), safe);
+    }
+
+    function deployTo(address at, address recipient) external {
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, MIN, recipient), at);
     }
 
     function test_buyFillsAsThePriceFalls() public {
@@ -439,7 +500,7 @@ contract OrderbookTest is PoolBase {
 
     function test_noMinimumStillNeedsToAskForSomething() public {
         address at = address(uint160(uint256(0x93) << 152) | FLAGS);
-        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 0), at);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 0, safe), at);
         key.hooks = IHooks(at);
         pm.initialize(key, TickMath.getSqrtPriceAtTick(200_000)); // one of currency1 is almost none of currency0
         vm.startPrank(ana);
@@ -487,7 +548,7 @@ contract OrderbookTest is PoolBase {
 
     function _tenUsdc(Token usdc, uint256 prefix) internal returns (Orderbook) {
         address at = address(uint160(prefix << 152) | FLAGS);
-        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, usdc, 10e6), at);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, usdc, 10e6, safe), at);
         usdc.mint(ana, 1e12);
         vm.prank(ana);
         usdc.approve(at, type(uint256).max);
@@ -696,6 +757,7 @@ contract OrderbookTest is PoolBase {
         _moveTo(0);
         orders.claim(id, ana);
         _cancel(ben, far);
+        _collect();
         assertLe(_held(key.currency0) + _held(key.currency1), 100);
     }
 
@@ -902,6 +964,8 @@ contract PoolHandler is PoolBase {
         Orderbook.TickOrderbook memory b = orders.getOrderbook(id);
         uint256 had0 = key.currency0.balanceOf(by);
         uint256 had1 = key.currency1.balanceOf(by);
+        uint256 fees0 = orders.fees(key.currency0);
+        uint256 fees1 = orders.fees(key.currency1);
         uint256 a0;
         uint256 a1;
         if (b.filled && byClaim) (a0, a1) = orders.claim(id, by);
@@ -910,10 +974,13 @@ contract PoolHandler is PoolBase {
         assertEq(key.currency1.balanceOf(by) - had1, a1, "paid 1");
         if (b.filled) {
             uint256 share = uint256(b.proceeds) * mine / b.liquidity;
-            assertGe(b.zeroForOne ? a1 : a0, share, "share of proceeds");
+            assertGe(b.zeroForOne ? a1 : a0, share - _fee(share), "share of proceeds");
+            (fees0, fees1) = b.zeroForOne ? (fees0, fees1 + _fee(share)) : (fees0 + _fee(share), fees1);
         } else {
             ++cancels;
         }
+        assertEq(orders.fees(key.currency0), fees0, "fee 0"); // none unless it filled
+        assertEq(orders.fees(key.currency1), fees1, "fee 1");
         assertEq(orders.liquidityOf(id, by), 0);
     }
 
@@ -971,6 +1038,7 @@ contract PoolHandler is PoolBase {
             }
         }
         check();
+        _collect();
         assertLe(_held(key.currency0), 10 * n + 100, "dust 0");
         assertLe(_held(key.currency1), 10 * n + 100, "dust 1");
     }
@@ -1062,6 +1130,7 @@ contract OrderbookReentrancyTest is PoolBase {
             assertApproxEqAbs(a, b, 2);
             owner.cancel(far);
         }
+        _collect();
         assertLe(_held(key.currency0) + _held(key.currency1), 100);
     }
 }
@@ -1109,5 +1178,95 @@ contract OrderbookInvariants is Test {
 contract OrderbookEthInvariants is OrderbookInvariants {
     function _eth() internal pure override returns (bool) {
         return true;
+    }
+}
+
+/// @dev Someone who can mint currency0 without limit tries to make the fees of an order too large for Uniswap to pay out, which
+///      would freeze it.
+contract HostileTokenTest is PoolBase {
+    using StateLibrary for PoolManager;
+
+    uint24 constant HIGHEST_FEE = 10_000;
+    int24 constant AT = -483_600; // $0.000000001 for a token with 18 decimals, if the dollar has 6
+
+    /// @dev Ana waits to buy the cheap token with $1,000, in a pool with nothing else.
+    function _cheapToken(uint24 fee) internal returns (uint256 id) {
+        _deploy(false);
+        key.fee = fee;
+        pool = key.toId();
+        pm.initialize(key, TickMath.getSqrtPriceAtTick(AT + 25));
+        address at = address(orders);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 10e6, safe), at);
+        (id,) = _place(ana, AT, false, 1000e6);
+        t0.mint(address(this), type(uint256).max / 4);
+    }
+
+    function _hugeSwap(int24 to) internal {
+        (uint160 now_,,,) = pm.getSlot0(pool);
+        uint160 target = TickMath.getSqrtPriceAtTick(to);
+        int256 amount = target < now_ ? -int256(type(int128).max) : -1e26;
+        swapper.swap(key, SwapParams(target < now_, amount, target), PoolSwapTest.TestSettings(false, false), "");
+    }
+
+    function test_donationsAreRefused() public {
+        uint256 id = _cheapToken(3000);
+        _hugeSwap(AT + 5);
+        PoolDonateTest donor = new PoolDonateTest(pm);
+        t0.approve(address(donor), type(uint256).max);
+        bytes memory refused = abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(orders),
+            IHooks.beforeDonate.selector,
+            abi.encodeWithSelector(Orderbook.DonationsRefused.selector),
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
+        vm.expectRevert(refused);
+        donor.donate(key, uint128(type(int128).max), 0, "");
+        vm.expectRevert(refused);
+        donor.donate(key, 1, 0, "");
+        _cancel(ana, id);
+    }
+
+    /// @dev At the highest fee, all the swapping one block could hold leaves the fees far below the limit.
+    function test_swapsCantFreezeAnOrder() public {
+        uint256 id = _cheapToken(HIGHEST_FEE);
+        for (uint256 i; i < 300; ++i) {
+            _hugeSwap(AT + 1);
+            _hugeSwap(AT + 9);
+        }
+        vm.prank(ana);
+        (uint256 amount0,) = orders.cancel(id, true);
+        assertGt(amount0, 0);
+        assertLt(amount0, uint256(uint128(type(int128).max)) / 1e6);
+    }
+
+    /// @dev And the price can still go through, which fills the order.
+    function test_hugeSwapThroughFills() public {
+        uint256 id = _cheapToken(HIGHEST_FEE);
+        _hugeSwap(AT - 10);
+        assertTrue(orders.getOrderbook(id).filled);
+        orders.claim(id, ana);
+    }
+
+    function test_onlyThreeFeeTiers() public {
+        _deploy(false); // the pool it makes is the 0.05% one
+        uint24[8] memory wrong = [0, 100, 501, 2999, 10_001, 999_999, 1_000_000, LPFeeLibrary.DYNAMIC_FEE_FLAG];
+        for (uint256 i; i < 8; ++i) {
+            key.fee = wrong[i];
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    CustomRevert.WrappedError.selector,
+                    address(orders),
+                    IHooks.beforeInitialize.selector,
+                    abi.encodeWithSelector(Orderbook.WrongFeeTier.selector),
+                    abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+                )
+            );
+            pm.initialize(key, 2 ** 96);
+        }
+        key.fee = 3000;
+        pm.initialize(key, 2 ** 96);
+        key.fee = 10_000;
+        pm.initialize(key, 2 ** 96);
     }
 }

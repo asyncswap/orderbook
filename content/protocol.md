@@ -44,10 +44,16 @@ A swap clears at most 8 ranges. The next swap clears more, and anyone can call `
 
 The contract holds no tokens itself, and keeps no ETH between transactions.
 
+## The fee
+
+A filled order pays 0.02% of its proceeds, rounded up, when it is claimed. LP fees are all the owner's, and an order that hasn't filled pays nothing when it is cancelled. What `swapAndPlace` trades at once doesn't pay it either.
+
+Fees wait in the contract as claims, in the currency the order received. Anyone can call `collect(currency)`, and it always pays `feeRecipient`, the Async Swap Safe. The rate and the recipient are fixed at deployment.
+
 ## Rounding
 
 Deposits round up and payouts round down, as in Uniswap. Each is within a few of the token's smallest units, and the difference stays in the contract.
 
 ## What it doesn't do
 
-There is no admin, upgrade, pause, expiry or protocol fee.
+There is no admin, upgrade, pause or expiry.

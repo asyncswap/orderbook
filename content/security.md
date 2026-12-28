@@ -8,7 +8,7 @@
 - **Uniswap v4's PoolManager**, which holds every deposit.
 - **The tokens you trade.** An issuer that can freeze or block an address can do it here too. A blocked owner can still cancel into PoolManager claims and leave, and nobody else's order is affected.
 
-Nobody else can cancel your order. Anyone can `claim` a filled one for you, and it pays only you.
+Nobody else can cancel your order. Anyone can `claim` a filled one for you, and it pays only you. The 0.02% fee can only go to the address set at deployment, the Async Swap Safe.
 
 ## How reentrancy is handled
 
@@ -18,6 +18,10 @@ Tokens and ETH payouts can run other people's code. Two things keep that safe:
 2. **The PoolManager settles the bill.** If the contract owes or is owed anything when the transaction ends, everything reverts.
 
 A swap that fills orders never moves their tokens or calls their owners. It keeps the proceeds as claims, so one owner can't make other people's swaps fail.
+
+## Why donations and other pool fees are refused
+
+Uniswap can't pay out more than about 1.7 × 10^38 of a token's smallest unit in fees at once. Someone who mints their own token freely could push a range past that, and its orders could then never be cancelled or filled. So these pools refuse Uniswap's `donate`, and a pool's fee can only be 0.05%, 0.3% or 1%. Swaps alone would then take an impractical number to get there, unless the token's price is absurdly low.
 
 ## How it is tested
 
@@ -29,6 +33,8 @@ All of it is in [`test/Orderbook.t.sol`](../test/Orderbook.t.sol), and runs with
 | Range ends | Fills happen exactly when the price passes the end of a range, and not one step before |
 | Limit price | Random `swapAndPlace` calls never trade worse than the end of the range, less the pool's fee |
 | Reentrancy | An owner who swaps through orders while being paid can't change what anyone gets |
+| The 0.02% fee | It is taken once, only from filled orders, and only the Safe can receive it |
+| Hostile tokens | Donations are refused, and 600 huge swaps at the highest fee don't come near the limit that would freeze an order |
 | Gas | A swap costs the same with one order in a range or many |
 
 Tests show that bugs weren't found, not that there are none.
