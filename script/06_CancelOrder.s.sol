@@ -7,7 +7,7 @@ import {Step, console} from "./Step.sol";
 /// @notice Takes out all of your order, whatever its state, with its fees. Without --broadcast it shows what you would get.
 ///         ORDERBOOK  the deployed hook
 ///         NUMBER     the tick orderbook the order is in, from when it was placed
-///         AS_CLAIMS  true to be paid in PoolManager claims, which always arrive, even if a token refuses to pay you
+///         AS_CLAIMS  true to be paid in PoolManager claims, which reach you even if a token refuses to pay you
 contract CancelOrder is Step {
     function run() external returns (uint256 amount0, uint256 amount1) {
         return cancel(_orders(), vm.envUint("NUMBER"), vm.envOr("AS_CLAIMS", false));
