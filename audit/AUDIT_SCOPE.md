@@ -7,7 +7,7 @@ frozen here before an audit begins.
 
 | File | Lines | What it does |
 | --- | --- | --- |
-| [`src/Orderbook.sol`](../src/Orderbook.sol) | 496 | Orders, the tick orderbook at each range, fees, payouts and the Uniswap v4 hook |
+| [`src/Orderbook.sol`](../src/Orderbook.sol) | 508 | Orders, the tick orderbook at each range, fees, payouts and the Uniswap v4 hook |
 
 Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolManager` and libraries, and OpenZeppelin's
 `SafeERC20`.
@@ -22,10 +22,9 @@ Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolM
    else's share.
 4. **Fair price.** `swapAndPlace` never trades past the end of the range, and never takes more than `amount`.
 5. **Always able to leave.** An owner can cancel at any time, in claims if tokens or ETH can't reach them.
-   A hostile token is an exception: see [Open](#open).
 6. **Paid once**, and only ever the owner.
 7. **Safe to re-enter.** Everything is recorded before another contract is called.
-8. **Swaps keep working.** No order or owner can make a swap in the pool revert. The same exception applies.
+8. **Swaps keep working.** No order or owner can make a swap in the pool revert.
 9. **No ETH left behind.** The contract's own ETH balance is zero after every transaction, apart from ETH forced into it.
 
 ## Worth a close look
@@ -37,15 +36,11 @@ Solidity 0.8.26, optimizer on with 10,000 runs. It builds on Uniswap v4's `PoolM
 - `_slot` and the bitmaps at the ends of the tick range and for each tick spacing.
 - `_isLargeEnough`, which rounds as the pool does.
 
-## Open
-
-- **A token with unlimited supply can freeze its own pool**, which breaks 5 and 8 there. Two donations of `type(int128).max`
-  while the price is inside a range push the fees owed past `int128`, so `modifyLiquidity` reverts with `SafeCastOverflow`
-  for that range: in `cancel`, in `place`, and in the `afterSwap` of any swap that fills it. In a pool with a 100% fee, two
-  swaps of that size do the same. No funds can be taken, and filled orders and other pools are unaffected.
-
 ## Accepted
 
+- Fees owed to a range must fit in `int128`, or `modifyLiquidity` reverts and rules 5 and 8 break there. Donations are refused
+  and fees capped at `MAX_FEE`, so that reaching it takes an impractical number of swaps. At an absurdly low token price it
+  could still happen, to orders placed at that price.
 - No admin, upgrade or pause, so a bug can't be patched in place.
 - A partial fill turns back if the price does.
 - Orders at the minimum in many ranges raise the gas of swaps that cross them. A swap clears at most 8.

@@ -44,7 +44,7 @@ contract DeployOrderbook is Step {
 
         bytes memory initCode = abi.encodePacked(type(Orderbook).creationCode, abi.encode(manager, usdc, minimum));
         bytes32 hash = keccak256(initCode);
-        uint160 flags = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG;
+        uint160 flags = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
         uint256 salt;
         address at;
         do {

@@ -13,6 +13,8 @@ import {SqrtPriceMath} from "v4-core/libraries/SqrtPriceMath.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {TransientStateLibrary} from "v4-core/libraries/TransientStateLibrary.sol";
+import {LPFeeLibrary} from "v4-core/libraries/LPFeeLibrary.sol";
+import {PoolDonateTest} from "v4-core/test/PoolDonateTest.sol";
 import {PoolModifyLiquidityTest} from "v4-core/test/PoolModifyLiquidityTest.sol";
 import {PoolSwapTest} from "v4-core/test/PoolSwapTest.sol";
 import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
@@ -27,7 +29,7 @@ abstract contract PoolBase is Test {
 
     int24 constant SPACING = 10;
     uint24 constant FEE = 500; // 0.05%
-    uint160 constant FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG;
+    uint160 constant FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
     uint256 constant MIN = 2e12; // of currency1, which stands in for USDC
 
     PoolManager pm;
@@ -1109,5 +1111,95 @@ contract OrderbookInvariants is Test {
 contract OrderbookEthInvariants is OrderbookInvariants {
     function _eth() internal pure override returns (bool) {
         return true;
+    }
+}
+
+/// @dev Someone who can mint currency0 without limit tries to make the fees of an order too large for Uniswap to pay out, which
+///      would freeze it.
+contract HostileTokenTest is PoolBase {
+    using StateLibrary for PoolManager;
+
+    uint24 constant HIGHEST_FEE = 100_000;
+    int24 constant AT = -483_600; // $0.000000001 for a token with 18 decimals, if the dollar has 6
+
+    /// @dev Ana waits to buy the cheap token with $1,000, in a pool with nothing else.
+    function _cheapToken(uint24 fee) internal returns (uint256 id) {
+        _deploy(false);
+        key.fee = fee;
+        pool = key.toId();
+        pm.initialize(key, TickMath.getSqrtPriceAtTick(AT + 25));
+        address at = address(orders);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 10e6), at);
+        (id,) = _place(ana, AT, false, 1000e6);
+        t0.mint(address(this), type(uint256).max / 4);
+    }
+
+    function _hugeSwap(int24 to) internal {
+        (uint160 now_,,,) = pm.getSlot0(pool);
+        uint160 target = TickMath.getSqrtPriceAtTick(to);
+        int256 amount = target < now_ ? -int256(type(int128).max) : -1e26;
+        swapper.swap(key, SwapParams(target < now_, amount, target), PoolSwapTest.TestSettings(false, false), "");
+    }
+
+    function test_donationsAreRefused() public {
+        uint256 id = _cheapToken(3000);
+        _hugeSwap(AT + 5);
+        PoolDonateTest donor = new PoolDonateTest(pm);
+        t0.approve(address(donor), type(uint256).max);
+        bytes memory refused = abi.encodeWithSelector(
+            CustomRevert.WrappedError.selector,
+            address(orders),
+            IHooks.beforeDonate.selector,
+            abi.encodeWithSelector(Orderbook.DonationsRefused.selector),
+            abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+        );
+        vm.expectRevert(refused);
+        donor.donate(key, uint128(type(int128).max), 0, "");
+        vm.expectRevert(refused);
+        donor.donate(key, 1, 0, "");
+        _cancel(ana, id);
+    }
+
+    /// @dev At the highest fee, all the swapping one block could hold leaves the fees far below the limit.
+    function test_swapsCantFreezeAnOrder() public {
+        uint256 id = _cheapToken(HIGHEST_FEE);
+        for (uint256 i; i < 300; ++i) {
+            _hugeSwap(AT + 1);
+            _hugeSwap(AT + 9);
+        }
+        vm.prank(ana);
+        (uint256 amount0,) = orders.cancel(id, true);
+        assertGt(amount0, 0);
+        assertLt(amount0, uint256(uint128(type(int128).max)) / 1e6);
+    }
+
+    /// @dev And the price can still go through, which fills the order.
+    function test_hugeSwapThroughFills() public {
+        uint256 id = _cheapToken(HIGHEST_FEE);
+        _hugeSwap(AT - 10);
+        assertTrue(orders.getOrderbook(id).filled);
+        orders.claim(id, ana);
+    }
+
+    function test_feesAreCapped() public {
+        _deploy(false);
+        uint24 most = orders.MAX_FEE();
+        assertEq(most, HIGHEST_FEE);
+        uint24[4] memory tooHigh = [most + 1, 999_999, 1_000_000, LPFeeLibrary.DYNAMIC_FEE_FLAG];
+        for (uint256 i; i < 4; ++i) {
+            key.fee = tooHigh[i];
+            vm.expectRevert(
+                abi.encodeWithSelector(
+                    CustomRevert.WrappedError.selector,
+                    address(orders),
+                    IHooks.beforeInitialize.selector,
+                    abi.encodeWithSelector(Orderbook.FeeTooHigh.selector),
+                    abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+                )
+            );
+            pm.initialize(key, 2 ** 96);
+        }
+        key.fee = most;
+        pm.initialize(key, 2 ** 96);
     }
 }

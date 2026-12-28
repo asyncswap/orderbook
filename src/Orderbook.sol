@@ -37,6 +37,9 @@ contract Orderbook is IUnlockCallback {
 
     /// @notice The most ranges one swap clears. Anyone can clear the rest with `clear`, and the next swap also does.
     uint256 public constant MAX_RANGES = 8;
+    /// @notice The highest fee a pool can have: 10%. Uniswap can't pay out more than `type(int128).max` in fees at once, so
+    ///         above that an order can't be taken out. With higher fees, someone who mints a token freely could get there.
+    uint24 public constant MAX_FEE = 100_000;
 
     /// @dev The tick orderbook at one range, on one side.
     struct TickOrderbook {
@@ -92,6 +95,8 @@ contract Orderbook is IUnlockCallback {
 
     error WrongPool();
     error NotUsdcPool();
+    error FeeTooHigh();
+    error DonationsRefused();
     error MisalignedTick();
     error PriceAlreadyThere();
     error OrderTooSmall();
@@ -112,6 +117,7 @@ contract Orderbook is IUnlockCallback {
         Hooks.Permissions memory permissions;
         permissions.beforeInitialize = true;
         permissions.afterSwap = true;
+        permissions.beforeDonate = true;
         Hooks.validateHookPermissions(IHooks(address(this)), permissions);
     }
 
@@ -171,7 +177,13 @@ contract Orderbook is IUnlockCallback {
     /// @dev Pools without USDC can't be created, so no order can be in one.
     function beforeInitialize(address, PoolKey calldata key, uint160) external view onlyPoolManager returns (bytes4) {
         if (!(key.currency0 == usdc || key.currency1 == usdc)) revert NotUsdcPool();
+        if (key.fee > MAX_FEE) revert FeeTooHigh(); // a dynamic fee too, which nothing here would set
         return IHooks.beforeInitialize.selector;
+    }
+
+    /// @dev A donation is a fee of any size, so it could freeze a range as `MAX_FEE` describes.
+    function beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
+        revert DonationsRefused();
     }
 
     function afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta, bytes calldata)
