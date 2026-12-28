@@ -106,7 +106,7 @@ Anyone can run it for someone else by setting `OWNER`. It always pays the owner.
 NUMBER=1 forge script script/06_CancelOrder.s.sol $WALLET
 ```
 
-This takes out the whole order. Without `--broadcast`, it shows what you would get now. Set `AS_CLAIMS=true` to be paid in PoolManager claims, which always arrive, even if a token refuses to pay you.
+This takes out the whole order. Without `--broadcast`, it shows what you would get now. Set `AS_CLAIMS=true` to be paid in PoolManager claims, which reach you even if a token refuses to pay you.
 
 ## Clear ranges a swap left
 

@@ -58,7 +58,7 @@ Call `cancel(orderbook, asClaims)` at any time. You get what your order holds no
 - **With the price inside the range**, some of each token.
 - **After it filled**, the proceeds.
 
-With `asClaims` set to `true` you receive Uniswap PoolManager claims instead of tokens. They always arrive, even if a token issuer has blocked your address or your contract can't receive ETH.
+With `asClaims` set to `true` you receive Uniswap PoolManager claims instead of tokens. They reach you even if a token issuer has blocked your address or your contract can't receive ETH. The exception is a [hostile token](security.md#known-limits), which can block cancelling altogether.
 
 To change your price, cancel and place again. Orders don't expire.
 
@@ -77,4 +77,5 @@ There is no protocol fee. You pay gas, and the pool's LP fee on whatever `swapAn
 ## Good to know
 
 - **Only USDC pools.** One side of every pool is USDC, or USDG on Robinhood Chain.
+- **Trade only tokens you trust.** Whoever can mint a token without limit can freeze the orders waiting in its pool, including the USDC in them. See [known limits](security.md#known-limits).
 - **Some tokens can't be used.** Tokens that take a fee on each transfer are refused, and tokens whose balances change by themselves aren't supported.

@@ -149,7 +149,7 @@ contract Orderbook is IUnlockCallback {
 
     /// @notice Take your order out, whatever its state: proceeds if it filled, otherwise what it holds now, which is some
     ///         of each currency if the price is inside the range. Fees are included.
-    /// @param asClaims Receive PoolManager claims instead of tokens. They always arrive, even if a token refuses to pay you.
+    /// @param asClaims Receive PoolManager claims instead of tokens. They reach you even if a token refuses to pay you.
     function cancel(uint256 orderbook, bool asClaims) external returns (uint256 amount0, uint256 amount1) {
         return _close(orderbook, msg.sender, asClaims);
     }
