@@ -12,8 +12,11 @@ import {Step, console} from "./Step.sol";
 /// @notice Deploys Orderbook, a prototype, at an address whose low bits carry its hook permissions.
 ///         MINIMUM is the least an order can be worth, in whole USDC: 10 unless set. The PoolManager and USDC come from
 ///         `Chains.sol`. Set POOL_MANAGER or USDC to use others, or for a chain that isn't there. On Arc, USDC as the zero
-///         address is its native form. All three are fixed forever.
+///         address is its native form. The 0.02% fee goes to the Async Swap Safe. Set FEE_RECIPIENT to use another address,
+///         which testnets need, because the Safe isn't there. All four are fixed forever.
 contract DeployOrderbook is Step {
+    address constant SAFE = 0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7;
+
     function run() external returns (Orderbook) {
         Chains.Chain memory chain = Chains.get(block.chainid);
         address manager = vm.envOr("POOL_MANAGER", chain.poolManager);
@@ -21,14 +24,19 @@ contract DeployOrderbook is Step {
         bool ownUsdc = vm.envExists("USDC");
         require(ownUsdc || chain.usdc != address(0), "this chain isn't in Chains.sol: set POOL_MANAGER and USDC");
         address usdc = ownUsdc ? vm.envAddress("USDC") : chain.usdc;
-        return deploy(manager, usdc, ownUsdc ? "" : chain.symbol, vm.envOr("MINIMUM", string("10")));
+        address recipient = vm.envOr("FEE_RECIPIENT", SAFE);
+        require(recipient != SAFE || SAFE.code.length != 0, "the Safe isn't on this chain: set FEE_RECIPIENT");
+        return deploy(manager, usdc, ownUsdc ? "" : chain.symbol, vm.envOr("MINIMUM", string("10")), recipient);
     }
 
     /// @param symbol What the token must call itself, or empty for anything.
-    function deploy(address manager, address usdc, string memory symbol, string memory wholeMinimum)
-        public
-        returns (Orderbook orders)
-    {
+    function deploy(
+        address manager,
+        address usdc,
+        string memory symbol,
+        string memory wholeMinimum,
+        address feeRecipient
+    ) public returns (Orderbook orders) {
         require(manager.code.length != 0, "no PoolManager here");
         // Ether is the native token everywhere else, and it isn't worth a dollar.
         require(usdc != address(0) || block.chainid == 5042, "USDC is native only on Arc");
@@ -42,11 +50,26 @@ contract DeployOrderbook is Step {
         uint256 minimum = _parse(wholeMinimum, decimals);
         require(minimum != 0, "MINIMUM must be more than zero");
 
-        bytes memory initCode = abi.encodePacked(type(Orderbook).creationCode, abi.encode(manager, usdc, minimum));
+        orders = Orderbook(
+            _create2(abi.encodePacked(type(Orderbook).creationCode, abi.encode(manager, usdc, minimum, feeRecipient)))
+        );
+        require(
+            address(orders.poolManager()) == manager && Currency.unwrap(orders.usdc()) == usdc
+                && orders.minimum() == minimum && orders.feeRecipient() == feeRecipient,
+            "wrong settings"
+        );
+        console.log("PoolManager", manager);
+        console.log("Dollar token", found, usdc);
+        console.log("Minimum", wholeMinimum, minimum);
+        console.log("Fee recipient", feeRecipient);
+        console.log("Orderbook", address(orders));
+    }
+
+    /// @dev Tries salts until the address has the hook's permissions.
+    function _create2(bytes memory initCode) private returns (address at) {
         bytes32 hash = keccak256(initCode);
         uint160 flags = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
         uint256 salt;
-        address at;
         do {
             at = vm.computeCreate2Address(bytes32(++salt), hash, CREATE2_FACTORY);
         } while (uint160(at) & Hooks.ALL_HOOK_MASK != flags || at.code.length != 0);
@@ -54,15 +77,5 @@ contract DeployOrderbook is Step {
         vm.broadcast();
         (bool ok,) = CREATE2_FACTORY.call(abi.encodePacked(bytes32(salt), initCode));
         require(ok && at.code.length != 0, "deployment failed");
-        orders = Orderbook(at);
-        require(
-            address(orders.poolManager()) == manager && Currency.unwrap(orders.usdc()) == usdc
-                && orders.minimum() == minimum,
-            "wrong settings"
-        );
-        console.log("PoolManager", manager);
-        console.log("Dollar token", found, usdc);
-        console.log("Minimum", wholeMinimum, minimum);
-        console.log("Orderbook", at);
     }
 }

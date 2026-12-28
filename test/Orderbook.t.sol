@@ -42,6 +42,7 @@ abstract contract PoolBase is Test {
     PoolId pool;
     address ana = makeAddr("ana");
     address ben = makeAddr("ben");
+    address safe = makeAddr("safe");
 
     receive() external payable {}
 
@@ -62,7 +63,7 @@ abstract contract PoolBase is Test {
             IHooks(address(orders))
         );
         pool = key.toId();
-        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, MIN), at);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, MIN, safe), at);
         pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
         _fund(address(this));
         _fund(ana);
@@ -125,6 +126,23 @@ abstract contract PoolBase is Test {
         return orders.cancel(orderbook, false);
     }
 
+    /// @dev The fee on what an order got: 0.02%, rounded up.
+    function _fee(uint256 share) internal pure returns (uint256) {
+        return (share * 2 + 9999) / 10_000;
+    }
+
+    /// @dev Sends all fees to the Safe. What is then left in the contract isn't a fee.
+    function _collect() internal {
+        for (uint256 i; i < 2; ++i) {
+            Currency c = i == 0 ? key.currency0 : key.currency1;
+            uint256 had = c.balanceOf(safe);
+            uint256 due = orders.fees(c);
+            assertEq(orders.collect(c), due);
+            assertEq(c.balanceOf(safe) - had, due, "collected");
+            assertEq(orders.fees(c), 0);
+        }
+    }
+
     function _held(Currency c) internal view returns (uint256) {
         return pm.balanceOf(address(orders), c.toId());
     }
@@ -169,10 +187,51 @@ contract OrderbookTest is PoolBase {
         (uint256 amount0, uint256 amount1) = orders.claim(id, ana); // by anyone
         assertEq(amount0, 0);
         assertEq(t1.balanceOf(ana) - had, amount1);
-        // It earned the pool's 0.05% on what it sold.
-        assertApproxEqRel(amount1 - b.proceeds, uint256(b.proceeds) * FEE / (1e6 - FEE), 1e12);
+        // It earned the pool's 0.05% on what it sold, and paid 0.02% of what it got.
+        assertEq(orders.fees(key.currency1), _fee(b.proceeds));
+        assertApproxEqRel(amount1 + _fee(b.proceeds) - b.proceeds, uint256(b.proceeds) * FEE / (1e6 - FEE), 1e12);
         vm.expectRevert(Orderbook.NoOrder.selector);
         orders.claim(id, ana);
+    }
+
+    /// @dev Only what filled pays the fee, and anyone can send it on, but only to the Safe.
+    function test_theFeeGoesToTheSafe() public {
+        (uint256 up,) = _place(ana, 100, true, 1e18);
+        (uint256 down,) = _place(ana, -100, false, 1e18);
+        (uint256 half,) = _place(ana, 200, true, 1e18);
+        _moveTo(205);
+        _cancel(ana, half); // only part of it sold
+        assertEq(orders.fees(key.currency0) + orders.fees(key.currency1), 0);
+
+        uint256 sold = orders.getOrderbook(up).proceeds;
+        orders.claim(up, ana);
+        _moveTo(-101);
+        uint256 bought = orders.getOrderbook(down).proceeds;
+        vm.prank(ana);
+        orders.cancel(down, true); // in claims, and it still pays
+        assertEq(orders.fees(key.currency1), _fee(sold));
+        assertEq(orders.fees(key.currency0), _fee(bought));
+
+        assertEq(orders.feeRecipient(), safe);
+        vm.prank(ben);
+        orders.collect(key.currency1);
+        assertEq(key.currency1.balanceOf(safe), _fee(sold));
+        assertEq(orders.fees(key.currency0), _fee(bought)); // the other is still there
+        _collect();
+        assertEq(orders.collect(key.currency0), 0);
+        assertLe(_held(key.currency0) + _held(key.currency1), 100);
+    }
+
+    function test_needsAFeeRecipient() public {
+        address at = address(uint160(uint256(0x96) << 152) | FLAGS);
+        vm.expectRevert();
+        this.deployTo(at, address(0));
+        this.deployTo(at, safe);
+        assertEq(Orderbook(at).feeRecipient(), safe);
+    }
+
+    function deployTo(address at, address recipient) external {
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, MIN, recipient), at);
     }
 
     function test_buyFillsAsThePriceFalls() public {
@@ -441,7 +500,7 @@ contract OrderbookTest is PoolBase {
 
     function test_noMinimumStillNeedsToAskForSomething() public {
         address at = address(uint160(uint256(0x93) << 152) | FLAGS);
-        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 0), at);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 0, safe), at);
         key.hooks = IHooks(at);
         pm.initialize(key, TickMath.getSqrtPriceAtTick(200_000)); // one of currency1 is almost none of currency0
         vm.startPrank(ana);
@@ -489,7 +548,7 @@ contract OrderbookTest is PoolBase {
 
     function _tenUsdc(Token usdc, uint256 prefix) internal returns (Orderbook) {
         address at = address(uint160(prefix << 152) | FLAGS);
-        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, usdc, 10e6), at);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, usdc, 10e6, safe), at);
         usdc.mint(ana, 1e12);
         vm.prank(ana);
         usdc.approve(at, type(uint256).max);
@@ -698,6 +757,7 @@ contract OrderbookTest is PoolBase {
         _moveTo(0);
         orders.claim(id, ana);
         _cancel(ben, far);
+        _collect();
         assertLe(_held(key.currency0) + _held(key.currency1), 100);
     }
 
@@ -904,6 +964,8 @@ contract PoolHandler is PoolBase {
         Orderbook.TickOrderbook memory b = orders.getOrderbook(id);
         uint256 had0 = key.currency0.balanceOf(by);
         uint256 had1 = key.currency1.balanceOf(by);
+        uint256 fees0 = orders.fees(key.currency0);
+        uint256 fees1 = orders.fees(key.currency1);
         uint256 a0;
         uint256 a1;
         if (b.filled && byClaim) (a0, a1) = orders.claim(id, by);
@@ -912,10 +974,13 @@ contract PoolHandler is PoolBase {
         assertEq(key.currency1.balanceOf(by) - had1, a1, "paid 1");
         if (b.filled) {
             uint256 share = uint256(b.proceeds) * mine / b.liquidity;
-            assertGe(b.zeroForOne ? a1 : a0, share, "share of proceeds");
+            assertGe(b.zeroForOne ? a1 : a0, share - _fee(share), "share of proceeds");
+            (fees0, fees1) = b.zeroForOne ? (fees0, fees1 + _fee(share)) : (fees0 + _fee(share), fees1);
         } else {
             ++cancels;
         }
+        assertEq(orders.fees(key.currency0), fees0, "fee 0"); // none unless it filled
+        assertEq(orders.fees(key.currency1), fees1, "fee 1");
         assertEq(orders.liquidityOf(id, by), 0);
     }
 
@@ -973,6 +1038,7 @@ contract PoolHandler is PoolBase {
             }
         }
         check();
+        _collect();
         assertLe(_held(key.currency0), 10 * n + 100, "dust 0");
         assertLe(_held(key.currency1), 10 * n + 100, "dust 1");
     }
@@ -1064,6 +1130,7 @@ contract OrderbookReentrancyTest is PoolBase {
             assertApproxEqAbs(a, b, 2);
             owner.cancel(far);
         }
+        _collect();
         assertLe(_held(key.currency0) + _held(key.currency1), 100);
     }
 }
@@ -1119,7 +1186,7 @@ contract OrderbookEthInvariants is OrderbookInvariants {
 contract HostileTokenTest is PoolBase {
     using StateLibrary for PoolManager;
 
-    uint24 constant HIGHEST_FEE = 100_000;
+    uint24 constant HIGHEST_FEE = 10_000;
     int24 constant AT = -483_600; // $0.000000001 for a token with 18 decimals, if the dollar has 6
 
     /// @dev Ana waits to buy the cheap token with $1,000, in a pool with nothing else.
@@ -1129,7 +1196,7 @@ contract HostileTokenTest is PoolBase {
         pool = key.toId();
         pm.initialize(key, TickMath.getSqrtPriceAtTick(AT + 25));
         address at = address(orders);
-        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 10e6), at);
+        deployCodeTo("Orderbook.sol:Orderbook", abi.encode(pm, key.currency1, 10e6, safe), at);
         (id,) = _place(ana, AT, false, 1000e6);
         t0.mint(address(this), type(uint256).max / 4);
     }
@@ -1181,25 +1248,25 @@ contract HostileTokenTest is PoolBase {
         orders.claim(id, ana);
     }
 
-    function test_feesAreCapped() public {
-        _deploy(false);
-        uint24 most = orders.MAX_FEE();
-        assertEq(most, HIGHEST_FEE);
-        uint24[4] memory tooHigh = [most + 1, 999_999, 1_000_000, LPFeeLibrary.DYNAMIC_FEE_FLAG];
-        for (uint256 i; i < 4; ++i) {
-            key.fee = tooHigh[i];
+    function test_onlyThreeFeeTiers() public {
+        _deploy(false); // the pool it makes is the 0.05% one
+        uint24[8] memory wrong = [0, 100, 501, 2999, 10_001, 999_999, 1_000_000, LPFeeLibrary.DYNAMIC_FEE_FLAG];
+        for (uint256 i; i < 8; ++i) {
+            key.fee = wrong[i];
             vm.expectRevert(
                 abi.encodeWithSelector(
                     CustomRevert.WrappedError.selector,
                     address(orders),
                     IHooks.beforeInitialize.selector,
-                    abi.encodeWithSelector(Orderbook.FeeTooHigh.selector),
+                    abi.encodeWithSelector(Orderbook.WrongFeeTier.selector),
                     abi.encodeWithSelector(Hooks.HookCallFailed.selector)
                 )
             );
             pm.initialize(key, 2 ** 96);
         }
-        key.fee = most;
+        key.fee = 3000;
+        pm.initialize(key, 2 ** 96);
+        key.fee = 10_000;
         pm.initialize(key, 2 ** 96);
     }
 }

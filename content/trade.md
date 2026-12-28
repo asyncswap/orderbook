@@ -48,7 +48,7 @@ Buying works the same way, up to the top of the range.
 
 ## Get paid
 
-A filled order's proceeds wait in the contract. Anyone can call `claim(orderbook, owner)`, and it always pays the owner in tokens or ETH, fees included.
+A filled order's proceeds wait in the contract. Anyone can call `claim(orderbook, owner)`, and it always pays the owner in tokens or ETH: the proceeds less a 0.02% fee, plus all the LP fees you earned.
 
 ## Cancel
 
@@ -56,7 +56,7 @@ Call `cancel(orderbook, asClaims)` at any time. You get what your order holds no
 
 - **Before the price arrives**, the token you deposited.
 - **With the price inside the range**, some of each token.
-- **After it filled**, the proceeds.
+- **After it filled**, the proceeds, less the 0.02% fee.
 
 With `asClaims` set to `true` you receive Uniswap PoolManager claims instead of tokens. They reach you even if a token issuer has blocked your address or your contract can't receive ETH.
 
@@ -72,9 +72,12 @@ An order must pay or ask for at least the minimum amount of USDC, set once at de
 
 ## Costs
 
-There is no protocol fee. You pay gas, and the pool's LP fee on whatever `swapAndPlace` trades at once.
+- **0.02% of the proceeds** when your order fills. Selling 1 ETH for 3,100 USDC costs 0.62 USDC, and in a 0.05% pool you earn about 1.55 USDC in LP fees.
+- **Nothing** if you cancel before it fills.
+- **The pool's LP fee** on whatever `swapAndPlace` trades at once.
+- **Gas.**
 
 ## Good to know
 
-- **Only USDC pools.** One side of every pool is USDC, or USDG on Robinhood Chain. A pool's fee is at most 10%.
+- **Only USDC pools.** One side of every pool is USDC, or USDG on Robinhood Chain. A pool's fee is 0.05%, 0.3% or 1%.
 - **Some tokens can't be used.** Tokens that take a fee on each transfer are refused, and tokens whose balances change by themselves aren't supported.

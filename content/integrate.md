@@ -32,8 +32,9 @@ If USDC is `currency0`, the price is upside down: tokens per dollar. The tick fa
 | `openOrderbook(poolId, zeroForOne, tick)` | The tick orderbook waiting at a range, or 0 |
 | `nearest(poolId, zeroForOne, tickSpacing)` | The range the price would reach first on one side |
 | `usdc()`, `minimum()` | The dollar token, and the smallest order in it |
+| `fees(currency)`, `feeRecipient()` | Fees waiting for `collect`, and who gets them |
 
-To see what an owner would receive now, fees included, simulate `cancel` from their address with `eth_call`.
+To see what an owner would receive now, with LP fees and after the 0.02% fee, simulate `cancel` from their address with `eth_call`.
 
 ## Follow orders from events
 
@@ -43,13 +44,14 @@ To see what an owner would receive now, fees included, simulate `cancel` from th
 | `OrderPlaced(orderbook, owner, liquidity, paid)` | An order, or an addition to one |
 | `OrderSwapped(pool, owner, tick, zeroForOne, paid, received)` | What `swapAndPlace` traded at once |
 | `OrderbookFilled(orderbook, proceeds)` | Every order in the tick orderbook is filled |
-| `OrderClosed(orderbook, owner, amount0, amount1)` | An owner was paid out and has left, by `claim` or `cancel` |
+| `OrderClosed(orderbook, owner, amount0, amount1)` | An owner was paid out and has left, by `claim` or `cancel`. The amounts are what they got |
+| `FeesCollected(currency, amount)` | Fees were sent to the Safe |
 
-There is no event per filled order. When a tick orderbook fills, each owner's part of `proceeds` is their liquidity divided by the tick orderbook's.
+There is no event per filled order. When a tick orderbook fills, each owner's part of `proceeds` is their liquidity divided by the tick orderbook's. They receive that less 0.02%, plus their LP fees.
 
 ## Swap in these pools
 
-Any router that supports hooked v4 pools works. Swaps need no hook data and the hook takes no fee, so quotes need no adjustment. A swap that crosses ranges with orders costs more gas. Estimate it by simulating the swap. As a guide, set the gas limit 270,000 higher for each range, up to 8, and 60,000 for each one after that. Refunds return part of it.
+Any router that supports hooked v4 pools works. Swaps need no hook data and the hook takes nothing from swaps, so quotes need no adjustment. A swap that crosses ranges with orders costs more gas. Estimate it by simulating the swap. As a guide, set the gas limit 270,000 higher for each range, up to 8, and 60,000 for each one after that. Refunds return part of it.
 
 ## Common mistakes
 

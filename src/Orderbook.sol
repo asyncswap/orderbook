@@ -37,9 +37,9 @@ contract Orderbook is IUnlockCallback {
 
     /// @notice The most ranges one swap clears. Anyone can clear the rest with `clear`, and the next swap also does.
     uint256 public constant MAX_RANGES = 8;
-    /// @notice The highest fee a pool can have: 10%. Uniswap can't pay out more than `type(int128).max` in fees at once, so
-    ///         above that an order can't be taken out. With higher fees, someone who mints a token freely could get there.
-    uint24 public constant MAX_FEE = 100_000;
+    /// @notice What `feeRecipient` gets of a filled order's proceeds, out of 10,000: 0.02%, rounded up. LP fees are all the
+    ///         owner's.
+    uint256 public constant FEE_BPS = 2;
 
     /// @dev The tick orderbook at one range, on one side.
     struct TickOrderbook {
@@ -65,7 +65,8 @@ contract Orderbook is IUnlockCallback {
         Place,
         SwapAndPlace,
         Close,
-        Clear
+        Clear,
+        Collect
     }
 
     IPoolManager public immutable poolManager;
@@ -74,7 +75,10 @@ contract Orderbook is IUnlockCallback {
     /// @notice The least USDC an order can pay or ask for. It makes filling many ranges with tiny orders, to make swaps
     ///         cost more, tie up real money.
     uint256 public immutable minimum;
+    address public immutable feeRecipient;
 
+    /// @notice Fees waiting for `collect`.
+    mapping(Currency => uint256) public fees;
     uint256 public lastOrderbook;
     mapping(uint256 orderbook => TickOrderbook) private _orderbooks;
     mapping(uint256 orderbook => mapping(address owner => Position)) private _positions;
@@ -90,12 +94,13 @@ contract Orderbook is IUnlockCallback {
     );
     event OrderbookOpened(uint256 indexed orderbook, PoolId indexed pool, int24 tick, bool zeroForOne);
     event OrderbookFilled(uint256 indexed orderbook, uint256 proceeds);
-    /// @notice An order was paid out, filled or not. Amounts include fees.
+    /// @notice An order was paid out, filled or not. Amounts include LP fees, and are after the 0.02% if it filled.
     event OrderClosed(uint256 indexed orderbook, address indexed owner, uint256 amount0, uint256 amount1);
+    event FeesCollected(Currency indexed currency, uint256 amount);
 
     error WrongPool();
     error NotUsdcPool();
-    error FeeTooHigh();
+    error WrongFeeTier();
     error DonationsRefused();
     error MisalignedTick();
     error PriceAlreadyThere();
@@ -106,14 +111,16 @@ contract Orderbook is IUnlockCallback {
     error NoOrder();
     error NotFilled();
     error NotPoolManager();
+    error ZeroAddress();
 
     modifier onlyPoolManager() {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
         _;
     }
 
-    constructor(IPoolManager _poolManager, Currency _usdc, uint256 _minimum) {
-        (poolManager, usdc, minimum) = (_poolManager, _usdc, _minimum);
+    constructor(IPoolManager _poolManager, Currency _usdc, uint256 _minimum, address _feeRecipient) {
+        if (_feeRecipient == address(0)) revert ZeroAddress();
+        (poolManager, usdc, minimum, feeRecipient) = (_poolManager, _usdc, _minimum, _feeRecipient);
         Hooks.Permissions memory permissions;
         permissions.beforeInitialize = true;
         permissions.afterSwap = true;
@@ -153,14 +160,14 @@ contract Orderbook is IUnlockCallback {
         return _open(Action.SwapAndPlace, key, tick, zeroForOne, amount);
     }
 
-    /// @notice Take your order out, whatever its state: proceeds if it filled, otherwise what it holds now, which is some
-    ///         of each currency if the price is inside the range. Fees are included.
+    /// @notice Take your order out, whatever its state: its proceeds less the 0.02% fee if it filled. Otherwise what it holds
+    ///         now, which is some of each currency if the price is inside the range, with no fee. LP fees are included.
     /// @param asClaims Receive PoolManager claims instead of tokens. They reach you even if a token refuses to pay you.
     function cancel(uint256 orderbook, bool asClaims) external returns (uint256 amount0, uint256 amount1) {
         return _close(orderbook, msg.sender, asClaims);
     }
 
-    /// @notice Pay the owner of a filled order. Anyone can call it.
+    /// @notice Pay the owner of a filled order, less the 0.02% fee. Anyone can call it.
     function claim(uint256 orderbook, address owner) external returns (uint256 amount0, uint256 amount1) {
         if (!_orderbooks[orderbook].filled) revert NotFilled();
         return _close(orderbook, owner, false);
@@ -172,16 +179,26 @@ contract Orderbook is IUnlockCallback {
         return abi.decode(poolManager.unlock(abi.encode(Action.Clear, abi.encode(key, maxRanges))), (uint256));
     }
 
+    /// @notice Send a currency's fees to `feeRecipient`. Anyone can call it.
+    function collect(Currency currency) external returns (uint256 amount) {
+        amount = fees[currency];
+        delete fees[currency];
+        poolManager.unlock(abi.encode(Action.Collect, abi.encode(currency, amount)));
+        emit FeesCollected(currency, amount);
+    }
+
     // -------------------------------------------------------------------- hook
 
-    /// @dev Pools without USDC can't be created, so no order can be in one.
+    /// @dev Pools without USDC, or with another fee than 0.05%, 0.3% or 1%, can't be created, so no order can be in one.
+    ///      Uniswap can't pay out more than `type(int128).max` in fees at once. With a fee near 100%, someone who mints a
+    ///      token freely could push a range past that, and its orders could then never be taken out.
     function beforeInitialize(address, PoolKey calldata key, uint160) external view onlyPoolManager returns (bytes4) {
         if (!(key.currency0 == usdc || key.currency1 == usdc)) revert NotUsdcPool();
-        if (key.fee > MAX_FEE) revert FeeTooHigh(); // a dynamic fee too, which nothing here would set
+        if (key.fee != 500 && key.fee != 3000 && key.fee != 10_000) revert WrongFeeTier();
         return IHooks.beforeInitialize.selector;
     }
 
-    /// @dev A donation is a fee of any size, so it could freeze a range as `MAX_FEE` describes.
+    /// @dev A donation is a fee of any size, so it could freeze a range in the same way.
     function beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
         revert DonationsRefused();
     }
@@ -244,6 +261,11 @@ contract Orderbook is IUnlockCallback {
         if (action == Action.Clear) {
             (PoolKey memory key, uint256 maxRanges) = abi.decode(args, (PoolKey, uint256));
             return abi.encode(_clear(key, maxRanges));
+        }
+        if (action == Action.Collect) {
+            (Currency currency, uint256 amount) = abi.decode(args, (Currency, uint256));
+            _pay(feeRecipient, currency, amount, false);
+            return "";
         }
         (uint256 id, address to, bool asClaims) = abi.decode(args, (uint256, address, bool));
         (uint256 amount0, uint256 amount1) = _takeOut(id, to);
@@ -362,6 +384,9 @@ contract Orderbook is IUnlockCallback {
         uint128 liquidity = position.liquidity;
         if (orderbook.filled) {
             uint256 share = FullMath.mulDiv(orderbook.proceeds, liquidity, orderbook.liquidity);
+            uint256 fee = FullMath.mulDivRoundingUp(share, FEE_BPS, 10_000);
+            fees[orderbook.zeroForOne ? orderbook.key.currency1 : orderbook.key.currency0] += fee;
+            share -= fee;
             (amount0, amount1) = orderbook.zeroForOne ? (uint256(0), share) : (share, uint256(0));
             _accrue(orderbook, position);
         } else {

@@ -19,9 +19,12 @@ import {SwapAndPlace} from "script/03_SwapAndPlace.s.sol";
 import {ClaimOrder} from "script/05_ClaimOrder.s.sol";
 import {CancelOrder} from "script/06_CancelOrder.s.sol";
 import {Clear} from "script/07_Clear.s.sol";
+import {CollectFees} from "script/08_CollectFees.s.sol";
 import {Step} from "script/Step.sol";
 import {Orderbook} from "src/Orderbook.sol";
 import {Token} from "./Tokens.sol";
+
+address constant SAFE = 0x0d8531E559B01b15b4415B2fBFdC6C92b25337f7;
 
 contract DeployOrderbookTest is Test {
     using StateLibrary for PoolManager;
@@ -31,7 +34,7 @@ contract DeployOrderbookTest is Test {
     Token usdc = new Token(6);
 
     function _deploy(address token, string memory minimum) internal returns (Orderbook) {
-        return script.deploy(address(pm), token, "", minimum);
+        return script.deploy(address(pm), token, "", minimum, SAFE);
     }
 
     function test_deploys() public {
@@ -47,9 +50,16 @@ contract DeployOrderbookTest is Test {
         assertTrue(address(_deploy(address(usdc), "10")) != address(o)); // again, at another address
     }
 
+    function test_needsTheSafeUnlessToldOtherwise() public {
+        assertEq(_deploy(address(usdc), "10").feeRecipient(), SAFE);
+        vm.chainId(1301);
+        vm.expectRevert("the Safe isn't on this chain: set FEE_RECIPIENT");
+        script.run();
+    }
+
     function test_refusesWrongSettings() public {
         vm.expectRevert("no PoolManager here");
-        script.deploy(address(1), address(usdc), "", "10");
+        script.deploy(address(1), address(usdc), "", "10", SAFE);
         vm.expectRevert("no USDC here");
         _deploy(address(1), "10");
         vm.expectRevert("MINIMUM must be more than zero");
@@ -61,12 +71,12 @@ contract DeployOrderbookTest is Test {
 
         vm.mockCall(address(usdc), abi.encodeWithSignature("symbol()"), abi.encode("USDC"));
         vm.expectRevert("not the dollar token");
-        script.deploy(address(pm), address(usdc), "USDG", "10");
-        script.deploy(address(pm), address(usdc), "USDC", "10");
+        script.deploy(address(pm), address(usdc), "USDG", "10", SAFE);
+        script.deploy(address(pm), address(usdc), "USDC", "10", SAFE);
         address other = address(new Token(18));
         vm.mockCall(other, abi.encodeWithSignature("symbol()"), abi.encode("USDC"));
         vm.expectRevert("expected 6 decimals");
-        script.deploy(address(pm), other, "USDC", "10");
+        script.deploy(address(pm), other, "USDC", "10", SAFE);
     }
 
     function test_nativeUsdcOnArc() public {
@@ -140,7 +150,7 @@ contract ActionScriptsTest is Test {
 
     modifier everyToken() {
         me = tx.origin;
-        orders = new DeployOrderbook().deploy(address(pm), address(usdc), "", "10");
+        orders = new DeployOrderbook().deploy(address(pm), address(usdc), "", "10", SAFE);
         Token before = new Token(18);
         while (address(before) > address(usdc)) before = new Token(18);
         Token after_ = new Token(18);
@@ -247,6 +257,20 @@ contract ActionScriptsTest is Test {
         assertApproxEqAbs(pm.balanceOf(me, token.toId()), paid, 1);
     }
 
+    function test_collectFees() public everyToken {
+        (uint256 number,) = new PlaceOrder().place(orders, key, false, 1e18, 3100 * DOLLAR);
+        _moveTo(3200);
+        CollectFees collect = new CollectFees();
+        Currency dollar = orders.usdc();
+        vm.expectRevert("no fees to collect");
+        collect.collect(orders, dollar);
+        new ClaimOrder().claim(orders, number, me);
+        uint256 amount = collect.collect(orders, dollar);
+        assertGe(amount, 0.62e6); // 0.02% of $3,100 or a little more
+        assertLt(amount, 0.63e6);
+        assertEq(usdc.balanceOf(SAFE), amount);
+    }
+
     /// @dev Ten ranges filled by one swap: it clears 8, and the script the rest.
     function test_clear() public everyToken {
         uint256 last;
@@ -263,7 +287,7 @@ contract ActionScriptsTest is Test {
     function testFuzz_range(uint256 price, bool isBuy, uint8 step, bool usdcFirst) public {
         price = bound(price, 1e11, 1e30); // from a ten-millionth of a dollar
         int24 spacing = int24(uint24(bound(step, 1, 200)));
-        orders = new DeployOrderbook().deploy(address(pm), address(usdc), "", "10");
+        orders = new DeployOrderbook().deploy(address(pm), address(usdc), "", "10", SAFE);
         token = Currency.wrap(usdcFirst ? address(type(uint160).max) : address(1));
         key = PoolKey(usdcFirst ? orders.usdc() : token, usdcFirst ? token : orders.usdc(), 500, spacing, orders_());
         (int24 tick, bool zeroForOne, uint160 root) = new Ranges().range(orders, key, isBuy, price);

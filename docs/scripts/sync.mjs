@@ -32,7 +32,7 @@ const routes = {
 const descriptions = {
   '/trade': 'Place an order in a price range, trade at once if the price is there, get paid, cancel, and what it costs.',
   '/integrate': 'Pool keys, prices and ticks, read calls, events and common mistakes.',
-  '/scripts': 'Deploy the contract, create a pool, and place, swap, claim, cancel and clear from the command line.',
+  '/scripts': 'Deploy the contract, create a pool, and place, swap, claim, cancel, clear and collect fees from the command line.',
   '/protocol': 'Orders as liquidity, how fills become final, shared ranges, where the money is held, and how amounts round.',
   '/comparison': 'Orderbook next to the limit order hooks from OpenZeppelin and Uniswap: features, trade-offs and measured gas.',
   '/deployments': 'Not deployed yet, on any network. Testnet faucets.',
