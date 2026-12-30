@@ -55,7 +55,7 @@ A filled order's proceeds wait in the contract. Anyone can call `claim(orderbook
 Call `cancel(orderbook, asClaims)` at any time. You get what your order holds now, plus its fees:
 
 - **Before the price arrives**, the token you deposited.
-- **With the price inside the range**, some of each token.
+- **With the price inside the range**, some of each token, less 0.02% of what was sold.
 - **After it filled**, the proceeds, less the 0.02% fee.
 
 With `asClaims` set to `true` you receive Uniswap PoolManager claims instead of tokens. They reach you even if a token issuer has blocked your address or your contract can't receive ETH.
@@ -70,10 +70,12 @@ Orders at the same range and side share it. They split its proceeds and fees by 
 
 An order must pay or ask for at least the minimum amount of USDC, set once at deployment, or it reverts with `OrderTooSmall`. Everything you have in that range counts, so you can add a little to an order that is large enough.
 
+It must also ask for at least 5,000 of the token's smallest units, so that rounding the fee up doesn't take a real part of it. This only matters for tokens with very few decimals.
+
 ## Costs
 
-- **0.02% of the proceeds** when your order fills. Selling 1 ETH for 3,100 USDC costs 0.62 USDC, and in a 0.05% pool you earn about 1.55 USDC in LP fees.
-- **Nothing** if you cancel before it fills.
+- **0.02% of the proceeds** when your order fills, or of the part that sold if you cancel before that. Selling 1 ETH for 3,100 USDC costs 0.62 USDC, and in a 0.05% pool you earn about 1.55 USDC in LP fees.
+- **Nothing** if you cancel before any of it sells.
 - **The pool's LP fee** on whatever `swapAndPlace` trades at once.
 - **Gas.**
 

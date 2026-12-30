@@ -44,7 +44,7 @@ contract DeployOrderbookTest is Test {
         assertEq(o.minimum(), 10e6);
         assertEq(
             uint160(address(o)) & Hooks.ALL_HOOK_MASK,
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG
         );
         assertEq(_deploy(address(usdc), "2.5").minimum(), 2.5e6);
         assertTrue(address(_deploy(address(usdc), "10")) != address(o)); // again, at another address

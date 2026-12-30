@@ -13,7 +13,7 @@ Limit orders that wait as Uniswap v4 liquidity and earn LP fees as they fill.
    swap. The price coming back can't undo it.
 3. **Claim** the proceeds, or **cancel** at any time.
 
-A filled order pays 0.02% of what it sold for, which goes to the Async Swap Safe. There is no admin, no upgrade and no pause.
+An order pays 0.02% of what it sold for, which goes to the Async Swap Safe. There is no admin, no upgrade and no pause.
 
 ## The contract
 
@@ -30,7 +30,7 @@ The contract is [`src/Orderbook.sol`](src/Orderbook.sol).
 
 - **A range** is one tick spacing wide. With a spacing of 10, that is about 0.1%.
 - **Orders at the same range share it**, by size. A swap pays for each range it crosses, not for each order.
-- **A swap clears at most 8 ranges.** The next swap, or anyone, clears the rest.
+- **A swap clears at most 8 ranges**, before it trades and again after. If more are left, swaps wait until anyone calls `clear`.
 - **Until the price is all the way through**, a partial fill can turn back.
 - **Only USDC pools** (USDG on Robinhood Chain), created with this hook and a fee of 0.05%, 0.3% or 1%. Orders have a minimum size in USDC.
 

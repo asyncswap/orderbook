@@ -16,6 +16,7 @@ import {SqrtPriceMath} from "v4-core/libraries/SqrtPriceMath.sol";
 import {StateLibrary} from "v4-core/libraries/StateLibrary.sol";
 import {TickMath} from "v4-core/libraries/TickMath.sol";
 import {BalanceDelta} from "v4-core/types/BalanceDelta.sol";
+import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "v4-core/types/BeforeSwapDelta.sol";
 import {Currency} from "v4-core/types/Currency.sol";
 import {PoolId} from "v4-core/types/PoolId.sol";
 import {PoolKey} from "v4-core/types/PoolKey.sol";
@@ -35,11 +36,14 @@ contract Orderbook is IUnlockCallback {
     using SafeERC20 for IERC20;
     using StateLibrary for IPoolManager;
 
-    /// @notice The most ranges one swap clears. Anyone can clear the rest with `clear`, and the next swap also does.
+    /// @notice The most ranges a swap clears before it trades, and again after. If more are left before it, it reverts with
+    ///         `ClearFirst` until someone calls `clear`, so the price can't go back through an order it already crossed.
     uint256 public constant MAX_RANGES = 8;
-    /// @notice What `feeRecipient` gets of a filled order's proceeds, out of 10,000: 0.02%, rounded up. LP fees are all the
-    ///         owner's.
+    /// @notice What `feeRecipient` gets of what an order sold for, out of 10,000: 0.02%, rounded up. An order cancelled part of
+    ///         the way pays it on that part. LP fees are all the owner's.
     uint256 public constant FEE_BPS = 2;
+    /// @notice The most of either currency one tick orderbook can hold, about 5e33 units.
+    uint256 public constant MAX_RANGE_AMOUNT = type(uint112).max;
 
     /// @dev The tick orderbook at one range, on one side.
     struct TickOrderbook {
@@ -94,7 +98,7 @@ contract Orderbook is IUnlockCallback {
     );
     event OrderbookOpened(uint256 indexed orderbook, PoolId indexed pool, int24 tick, bool zeroForOne);
     event OrderbookFilled(uint256 indexed orderbook, uint256 proceeds);
-    /// @notice An order was paid out, filled or not. Amounts include LP fees, and are after the 0.02% if it filled.
+    /// @notice An order was paid out, filled or not. Amounts include LP fees, and are after the 0.02%.
     event OrderClosed(uint256 indexed orderbook, address indexed owner, uint256 amount0, uint256 amount1);
     event FeesCollected(Currency indexed currency, uint256 amount);
 
@@ -112,6 +116,8 @@ contract Orderbook is IUnlockCallback {
     error NotFilled();
     error NotPoolManager();
     error ZeroAddress();
+    error ClearFirst();
+    error RangeTooLarge();
 
     modifier onlyPoolManager() {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
@@ -123,6 +129,7 @@ contract Orderbook is IUnlockCallback {
         (poolManager, usdc, minimum, feeRecipient) = (_poolManager, _usdc, _minimum, _feeRecipient);
         Hooks.Permissions memory permissions;
         permissions.beforeInitialize = true;
+        permissions.beforeSwap = true;
         permissions.afterSwap = true;
         permissions.beforeDonate = true;
         Hooks.validateHookPermissions(IHooks(address(this)), permissions);
@@ -160,8 +167,9 @@ contract Orderbook is IUnlockCallback {
         return _open(Action.SwapAndPlace, key, tick, zeroForOne, amount);
     }
 
-    /// @notice Take your order out, whatever its state: its proceeds less the 0.02% fee if it filled. Otherwise what it holds
-    ///         now, which is some of each currency if the price is inside the range, with no fee. LP fees are included.
+    /// @notice Take your order out, whatever its state: its proceeds if it filled. Otherwise what it holds now, which
+    ///         is some of each currency if the price is inside the range. The 0.02% fee is taken from what it sold for, and LP
+    ///         fees are included.
     /// @param asClaims Receive PoolManager claims instead of tokens. They reach you even if a token refuses to pay you.
     function cancel(uint256 orderbook, bool asClaims) external returns (uint256 amount0, uint256 amount1) {
         return _close(orderbook, msg.sender, asClaims);
@@ -173,7 +181,7 @@ contract Orderbook is IUnlockCallback {
         return _close(orderbook, owner, false);
     }
 
-    /// @notice Finish clearing ranges the price has crossed, if a swap crossed more than `MAX_RANGES`.
+    /// @notice Finish clearing ranges the price has crossed, if a swap crossed more than `MAX_RANGES`. Anyone can call it.
     function clear(PoolKey calldata key, uint256 maxRanges) external returns (uint256 cleared) {
         if (address(key.hooks) != address(this)) revert WrongPool();
         return abi.decode(poolManager.unlock(abi.encode(Action.Clear, abi.encode(key, maxRanges))), (uint256));
@@ -201,6 +209,28 @@ contract Orderbook is IUnlockCallback {
     /// @dev A donation is a fee of any size, so it could freeze a range in the same way.
     function beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
         revert DonationsRefused();
+    }
+
+    function beforeSwap(address, PoolKey calldata key, SwapParams calldata, bytes calldata)
+        external
+        onlyPoolManager
+        returns (bytes4, BeforeSwapDelta, uint24)
+    {
+        _clearBeforeSwap(key);
+        return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+    }
+
+    /// @dev Crossed ranges are filled before the price can move back. If too many are left, `clear` must run first.
+    function _clearBeforeSwap(PoolKey memory key) private {
+        if (_clear(key, MAX_RANGES) == MAX_RANGES && _anyCrossed(key)) revert ClearFirst();
+    }
+
+    function _anyCrossed(PoolKey memory key) private view returns (bool) {
+        PoolId pool = key.toId();
+        (, int24 current,,) = poolManager.getSlot0(pool);
+        (bool up, int24 sell) = nearest(pool, true, key.tickSpacing);
+        (bool down, int24 buy) = nearest(pool, false, key.tickSpacing);
+        return (up && current >= sell + key.tickSpacing) || (down && current < buy);
     }
 
     function afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta, bytes calldata)
@@ -304,6 +334,7 @@ contract Orderbook is IUnlockCallback {
         uint160 limit = zeroForOne
             ? TickMath.getSqrtPriceAtTick(tick) - 1
             : TickMath.getSqrtPriceAtTick(tick + key.tickSpacing) + 1;
+        _clearBeforeSwap(key);
         BalanceDelta delta = poolManager.swap(key, SwapParams(zeroForOne, -amount.toInt256(), limit), "");
         (int128 input, int128 output) =
             zeroForOne ? (delta.amount0(), delta.amount1()) : (delta.amount1(), delta.amount0());
@@ -355,10 +386,22 @@ contract Orderbook is IUnlockCallback {
         _accrue(orderbook, position);
         orderbook.liquidity += liquidity;
         position.liquidity += liquidity;
+        _requirePayable(orderbook);
         if (!_isLargeEnough(key, tick, zeroForOne, position.liquidity)) revert OrderTooSmall();
 
         paid = uint256(-int256(zeroForOne ? principal.amount0() : principal.amount1()));
         emit OrderPlaced(id, owner, liquidity, paid);
+    }
+
+    /// @dev The PoolManager can't pay more than `type(int128).max` at once, of a range or of its unpaid fees. At 1% a swap, fees
+    ///      need millions of swaps to get there from this.
+    function _requirePayable(TickOrderbook storage orderbook) private view {
+        uint160 a = TickMath.getSqrtPriceAtTick(orderbook.tick);
+        uint160 b = TickMath.getSqrtPriceAtTick(orderbook.tick + orderbook.key.tickSpacing);
+        if (
+            SqrtPriceMath.getAmount0Delta(a, b, orderbook.liquidity, true) > MAX_RANGE_AMOUNT
+                || SqrtPriceMath.getAmount1Delta(a, b, orderbook.liquidity, true) > MAX_RANGE_AMOUNT
+        ) revert RangeTooLarge();
     }
 
     function _collect(Currency input, address owner, uint256 paid) private {
@@ -384,9 +427,6 @@ contract Orderbook is IUnlockCallback {
         uint128 liquidity = position.liquidity;
         if (orderbook.filled) {
             uint256 share = FullMath.mulDiv(orderbook.proceeds, liquidity, orderbook.liquidity);
-            uint256 fee = FullMath.mulDivRoundingUp(share, FEE_BPS, 10_000);
-            fees[orderbook.zeroForOne ? orderbook.key.currency1 : orderbook.key.currency0] += fee;
-            share -= fee;
             (amount0, amount1) = orderbook.zeroForOne ? (uint256(0), share) : (share, uint256(0));
             _accrue(orderbook, position);
         } else {
@@ -397,6 +437,11 @@ contract Orderbook is IUnlockCallback {
             orderbook.liquidity -= liquidity;
             if (orderbook.liquidity == 0) _closeRange(orderbook);
         }
+        // What it sold pays the fee, whether or not all of it did.
+        uint256 fee = FullMath.mulDivRoundingUp(orderbook.zeroForOne ? amount1 : amount0, FEE_BPS, 10_000);
+        fees[orderbook.zeroForOne ? orderbook.key.currency1 : orderbook.key.currency0] += fee;
+        if (orderbook.zeroForOne) amount1 -= fee;
+        else amount0 -= fee;
         amount0 += position.owed0;
         amount1 += position.owed1;
         delete _positions[id][owner];
@@ -473,7 +518,8 @@ contract Orderbook is IUnlockCallback {
         }
     }
 
-    /// @dev The USDC the order pays or asks for, before fees, meets the minimum, and it asks for something.
+    /// @dev The USDC the order pays or asks for, before fees, meets the minimum, and it asks for enough units that
+    ///      rounding the fee up takes about 0.02% and not all of it.
     function _isLargeEnough(PoolKey memory key, int24 tick, bool zeroForOne, uint128 liquidity)
         private
         view
@@ -484,7 +530,9 @@ contract Orderbook is IUnlockCallback {
         // Rounded as the pool does: up for what it takes, down for what it gives.
         uint256 amount0 = SqrtPriceMath.getAmount0Delta(a, b, liquidity, zeroForOne);
         uint256 amount1 = SqrtPriceMath.getAmount1Delta(a, b, liquidity, !zeroForOne);
-        return (zeroForOne ? amount1 : amount0) != 0 && (key.currency0 == usdc ? amount0 : amount1) >= minimum;
+        return
+            (zeroForOne ? amount1 : amount0) >= 10_000 / FEE_BPS
+                && (key.currency0 == usdc ? amount0 : amount1) >= minimum;
     }
 
     /// @dev The most liquidity `amount` of one currency buys in a range that needs only that currency.

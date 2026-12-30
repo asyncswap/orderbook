@@ -68,7 +68,8 @@ contract DeployOrderbook is Step {
     /// @dev Tries salts until the address has the hook's permissions.
     function _create2(bytes memory initCode) private returns (address at) {
         bytes32 hash = keccak256(initCode);
-        uint160 flags = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
+        uint160 flags =
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
         uint256 salt;
         do {
             at = vm.computeCreate2Address(bytes32(++salt), hash, CREATE2_FACTORY);

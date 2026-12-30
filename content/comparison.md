@@ -10,10 +10,10 @@ None is best at everything. Orderbook is built for swaps that run into many orde
 | Audits | None | Reports for v1.1.0. The code has changed since | None that we know of |
 | Pairs | One side must be USDC | Any two ERC-20 tokens | Any two ERC-20 tokens |
 | ETH | Yes | No | No |
-| Fee on a filled order | 0.02% of its proceeds | None | None |
+| Fee on a filled order | 0.02% of its proceeds, also on the part sold if cancelled | None | None |
 | Pool fees | 0.05%, 0.3% or 1% | Any | Any |
 | Price already in the range | `swapAndPlace` trades, then rests the remainder | Reverts | Reverts |
-| Ranges cleared by one swap | At most 8. The rest wait, and can turn back | All of them | All of them |
+| Ranges cleared by one swap | At most 8. The rest are cleared before the next swap trades | All of them | All of them |
 | Smallest order | A minimum in USDC | None | None |
 | Fees when you cancel | Your share | Your share | Go to those who stay, unless you are the last |
 | Joining a range that has earned fees | Works, and you get none of the earlier fees | The same | Can revert with `InRange` |
@@ -36,9 +36,11 @@ What each transaction costs, after refunds:
 | Swap through 50 | 3,334,000 | 7,082,000 | 6,128,000 |
 | Swap through 200 | 10,979,000 | 27,796,000 | 23,930,000 |
 
+The Orderbook column was measured before swaps also cleared ranges before trading. That adds about 5,500 gas to a swap that meets no orders. The table needs measuring again.
+
 In all three, the number of orders in a range makes no real difference to a swap.
 
-Past 8 ranges Orderbook is cheaper because it does less: it clears 8 and leaves the rest for the next swap or for `clear`. Someone pays for those later, and until then their fills aren't final.
+Past 8 ranges Orderbook is cheaper because it does less: it clears 8 and leaves the rest for the next swap or for `clear`. Someone pays for those later. Their fills are final, but past 16 ranges the next swap waits until someone calls `clear`.
 
 ## How we measured
 
