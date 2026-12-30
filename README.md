@@ -30,7 +30,7 @@ The contract is [`src/Orderbook.sol`](src/Orderbook.sol).
 
 - **A range** is one tick spacing wide. With a spacing of 10, that is about 0.1%.
 - **Orders at the same range share it**, by size. A swap pays for each range it crosses, not for each order.
-- **A swap clears at most 8 ranges**, before it trades and again after. If more are left, swaps wait until anyone calls `clear`.
+- **A swap clears at most 8 ranges**, before it trades and again after. If more are left, swaps back through them wait until they are cleared, which anyone can do with `clear`. Placing, cancelling and claiming clear up to 2 each.
 - **Until the price is all the way through**, a partial fill can turn back.
 - **Only USDC pools** (USDG on Robinhood Chain), created with this hook and a fee of 0.05%, 0.3% or 1%. Orders have a minimum size in USDC.
 

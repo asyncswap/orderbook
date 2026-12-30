@@ -41,8 +41,8 @@ Tests show that bugs weren't found, not that there are none.
 
 ## Known limits
 
-- **Spam ranges.** Orders at the minimum in many ranges make swaps cost more, and can make them wait for `clear`. The minimum prices this and doesn't stop it: whoever does it pays gas for each range and ties up the minimum in each, but gets it back by cancelling.
-- **Swaps can wait for `clear`.** A swap clears up to 8 crossed ranges before it trades and up to 8 after. If one crosses more than 16, the next reverts with `ClearFirst` until someone calls `clear`. Anyone can, and until then no price change can undo those fills. Someone can cause this on purpose by funding an order in each range and moving the price through them.
+- **Spam ranges.** Orders at the minimum in many ranges make swaps cost more, and can make those in one direction wait for `clear`. The minimum prices this and doesn't stop it: whoever does it pays gas for each range and ties up the minimum in each, but gets it back by cancelling.
+- **Swaps can wait for `clear`.** A swap clears up to 8 crossed ranges before it trades and up to 8 after. If one crosses more than 16, swaps back towards the rest revert with `ClearFirst` until they are cleared. Anyone can call `clear`, and until then no price change can undo those fills. Swaps the other way keep working and clear more, and placing, cancelling and claiming clear up to 2 each. Someone can cause this on purpose by funding an order in each range and moving the price through them.
 - **Your price is public.** An order can be filled the moment the market moves past it.
 - **New pools start empty.** Existing Uniswap pools can't add the hook, and in a pool with little liquidity the price is easy to move.
 

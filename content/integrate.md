@@ -53,7 +53,7 @@ There is no event per filled order. When a tick orderbook fills, each owner's pa
 
 Any router that supports hooked v4 pools works. Swaps need no hook data and the hook takes nothing from swaps, so quotes need no adjustment. A swap that crosses ranges with orders costs more gas. Estimate it by simulating the swap. As a guide, set the gas limit 270,000 higher for each range, up to 8, and 60,000 for each one after that. Refunds return part of it.
 
-A swap also clears up to 8 ranges an earlier one left, before it trades. If even more are left it reverts with `ClearFirst`, wrapped by the PoolManager. Call `clear(key, maxRanges)` and try again. A keeper that does this after large swaps keeps other routers working.
+A swap also clears up to 8 ranges an earlier one left, before it trades. If even more are left, and the swap would take the price back towards them, it reverts with `ClearFirst`, wrapped by the PoolManager. Swaps the other way go ahead. Call `clear(key, maxRanges)` and try again, or simulate the swap first and send both in one transaction if it needs it. A keeper that does this after large swaps keeps other routers working.
 
 ## Common mistakes
 

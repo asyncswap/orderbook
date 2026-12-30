@@ -5,7 +5,7 @@
 - [ ] Freeze the commit and complete an independent audit. Fix or acknowledge every finding, with a test for each fix.
 - [ ] Support the new contract in the indexer, API and app, including claiming for makers.
 - [ ] Deploy to the testnets and run every script in `script/` there.
-- [ ] Run a keeper that calls `clear` when crossed ranges are left. Swaps wait for it past 16.
+- [ ] Run a keeper that calls `clear` when crossed ranges are left. Past 16, swaps back through them wait for it.
 - [ ] Have liquidity ready for each pool on day one. New pools start empty.
 - [ ] Confirm the values that can never change: the PoolManager, the dollar token (USDC, or USDG on Robinhood Chain)
       the minimum order in it ($10 unless changed) and the fee recipient (the Async Swap Safe).

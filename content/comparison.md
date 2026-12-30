@@ -36,11 +36,11 @@ What each transaction costs, after refunds:
 | Swap through 50 | 3,334,000 | 7,082,000 | 6,128,000 |
 | Swap through 200 | 10,979,000 | 27,796,000 | 23,930,000 |
 
-The Orderbook column was measured before swaps also cleared ranges before trading. That adds about 5,500 gas to a swap that meets no orders. The table needs measuring again.
+The Orderbook column was measured before swaps also cleared ranges before trading, and before placing, cancelling and claiming looked for ranges left over. That adds about 5,500 gas to a swap that meets no orders, 17,500 to placing or cancelling and 21,500 to claiming. The table needs measuring again.
 
 In all three, the number of orders in a range makes no real difference to a swap.
 
-Past 8 ranges Orderbook is cheaper because it does less: it clears 8 and leaves the rest for the next swap or for `clear`. Someone pays for those later. Their fills are final, but past 16 ranges the next swap waits until someone calls `clear`.
+Past 8 ranges Orderbook is cheaper because it does less: it clears 8 and leaves the rest for the next swap or for `clear`. Someone pays for those later. Their fills are final, but past 16 ranges a swap back through them waits until the rest are cleared.
 
 ## How we measured
 

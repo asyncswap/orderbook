@@ -36,9 +36,12 @@ contract Orderbook is IUnlockCallback {
     using SafeERC20 for IERC20;
     using StateLibrary for IPoolManager;
 
-    /// @notice The most ranges a swap clears before it trades, and again after. If more are left before it, it reverts with
-    ///         `ClearFirst` until someone calls `clear`, so the price can't go back through an order it already crossed.
+    /// @notice The most ranges a swap clears before it trades, and again after. If more are left before it, a swap back
+    ///         towards them reverts with `ClearFirst` until they are cleared, so the price can't go back through an order it
+    ///         already crossed. A swap further away goes ahead.
     uint256 public constant MAX_RANGES = 8;
+    /// @notice The most ranges left by swaps that `place`, `cancel` and `claim` each clear.
+    uint256 public constant ORDER_RANGES = 2;
     /// @notice What `feeRecipient` gets of what an order sold for, out of 10,000: 0.02%, rounded up. An order cancelled part of
     ///         the way pays it on that part. LP fees are all the owner's.
     uint256 public constant FEE_BPS = 2;
@@ -211,26 +214,41 @@ contract Orderbook is IUnlockCallback {
         revert DonationsRefused();
     }
 
-    function beforeSwap(address, PoolKey calldata key, SwapParams calldata, bytes calldata)
+    function beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata)
         external
         onlyPoolManager
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        _clearBeforeSwap(key);
+        _clearBeforeSwap(key, params.zeroForOne);
         return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
     }
 
-    /// @dev Crossed ranges are filled before the price can move back. If too many are left, `clear` must run first.
-    function _clearBeforeSwap(PoolKey memory key) private {
-        if (_clear(key, MAX_RANGES) == MAX_RANGES && _anyCrossed(key)) revert ClearFirst();
+    /// @dev Crossed ranges are filled before the price can move back through them. If too many are left, `clear` must run
+    ///      first. Only a swap towards them has to wait: selling currency0 lowers the price, so it can only undo sales of
+    ///      currency0, and selling currency1 only those of currency1.
+    function _clearBeforeSwap(PoolKey memory key, bool zeroForOne) private {
+        if (_clear(key, MAX_RANGES) == MAX_RANGES && _isLeft(key, zeroForOne)) revert ClearFirst();
     }
 
-    function _anyCrossed(PoolKey memory key) private view returns (bool) {
+    /// @dev Whether one side has a crossed range that isn't cleared yet.
+    function _isLeft(PoolKey memory key, bool zeroForOne) private view returns (bool) {
         PoolId pool = key.toId();
         (, int24 current,,) = poolManager.getSlot0(pool);
-        (bool up, int24 sell) = nearest(pool, true, key.tickSpacing);
-        (bool down, int24 buy) = nearest(pool, false, key.tickSpacing);
-        return (up && current >= sell + key.tickSpacing) || (down && current < buy);
+        (bool found, int24 tick) = nearest(pool, zeroForOne, key.tickSpacing);
+        return found && _crossed(current, tick, key.tickSpacing, zeroForOne);
+    }
+
+    /// @dev Clears a few ranges after an order is placed or paid out. It is a call of its own, and allowed to fail, so that
+    ///      no range can keep the owners of others from leaving.
+    function _clearSome(PoolKey memory key) private {
+        if (_isLeft(key, true) || _isLeft(key, false)) {
+            try this.clear(key, ORDER_RANGES) {} catch {}
+        }
+    }
+
+    /// @dev Whether the price has gone all the way through the range, so that an order there has sold.
+    function _crossed(int24 current, int24 tick, int24 tickSpacing, bool zeroForOne) private pure returns (bool) {
+        return zeroForOne ? current >= tick + tickSpacing : current < tick;
     }
 
     function afterSwap(address, PoolKey calldata key, SwapParams calldata, BalanceDelta, bytes calldata)
@@ -316,6 +334,7 @@ contract Orderbook is IUnlockCallback {
         bytes memory result =
             poolManager.unlock(abi.encode(action, abi.encode(key, tick, zeroForOne, amount, msg.sender)));
         (orderbook, paid, received) = abi.decode(result, (uint256, uint256, uint256));
+        if (received == 0) _clearSome(key); // a swap has cleared already
         if (msg.value > paid) {
             (bool ok,) = msg.sender.call{value: msg.value - paid}("");
             if (!ok) revert RefundFailed();
@@ -334,7 +353,7 @@ contract Orderbook is IUnlockCallback {
         uint160 limit = zeroForOne
             ? TickMath.getSqrtPriceAtTick(tick) - 1
             : TickMath.getSqrtPriceAtTick(tick + key.tickSpacing) + 1;
-        _clearBeforeSwap(key);
+        _clearBeforeSwap(key, zeroForOne);
         BalanceDelta delta = poolManager.swap(key, SwapParams(zeroForOne, -amount.toInt256(), limit), "");
         (int128 input, int128 output) =
             zeroForOne ? (delta.amount0(), delta.amount1()) : (delta.amount1(), delta.amount0());
@@ -414,10 +433,14 @@ contract Orderbook is IUnlockCallback {
         }
     }
 
-    function _close(uint256 orderbook, address owner, bool asClaims) private returns (uint256, uint256) {
+    function _close(uint256 orderbook, address owner, bool asClaims)
+        private
+        returns (uint256 amount0, uint256 amount1)
+    {
         if (_positions[orderbook][owner].liquidity == 0) revert NoOrder();
         bytes memory result = poolManager.unlock(abi.encode(Action.Close, abi.encode(orderbook, owner, asClaims)));
-        return abi.decode(result, (uint256, uint256));
+        (amount0, amount1) = abi.decode(result, (uint256, uint256));
+        _clearSome(_orderbooks[orderbook].key);
     }
 
     /// @dev Removes `owner` from a tick orderbook. What they are due is then held here as claims.
@@ -456,7 +479,7 @@ contract Orderbook is IUnlockCallback {
             bool zeroForOne = side == 0;
             while (cleared < maxRanges) {
                 (bool found, int24 tick) = nearest(pool, zeroForOne, key.tickSpacing);
-                if (!found || (zeroForOne ? current < tick + key.tickSpacing : current >= tick)) break;
+                if (!found || !_crossed(current, tick, key.tickSpacing, zeroForOne)) break;
                 _fill(openOrderbook[pool][zeroForOne][tick]);
                 ++cleared;
             }

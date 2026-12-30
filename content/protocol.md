@@ -28,7 +28,9 @@ When a tick orderbook fills, it closes. The next order at that range opens a new
 
 Whether a range has been crossed depends only on the current price. Open ranges are kept as a tree of bitmaps, so finding the nearest takes three storage reads, however many there are.
 
-A swap clears up to 8 ranges after it trades. The next swap clears up to 8 of what is left before it trades, so the price can't go back through an order it already crossed. If that isn't enough, the swap reverts with `ClearFirst`, and anyone can call `clear(key, maxRanges)`, in several calls if there are many.
+A swap clears up to 8 ranges after it trades. The next swap clears up to 8 of what is left before it trades, so the price can't go back through an order it already crossed. If that isn't enough, a swap back towards the rest reverts with `ClearFirst`. One further away can't undo them, so it goes ahead. Anyone can call `clear(key, maxRanges)`, in several calls if there are many.
+
+`place`, `cancel` and `claim` also clear up to 2 each, once their own work is done. If that fails they carry on without it, so no range can stop the owners of others from leaving.
 
 ## Swapping from the hook
 
