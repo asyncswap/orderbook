@@ -65,7 +65,9 @@ contract ReviewFixesTest is PoolBase {
     /// crossed but left over by the limit of 8
     function test_crossedPaysFee() public {
         uint256 id;
-        for (int24 i; i < 9; ++i) (id,) = _place(ana, 100 + 10 * i, true, 1e21);
+        for (int24 i; i < 9; ++i) {
+            (id,) = _place(ana, 100 + 10 * i, true, 1e21);
+        }
         _moveTo(500);
         assertFalse(orders.getOrderbook(id).filled);
         uint256 s = vm.snapshotState();
@@ -81,7 +83,9 @@ contract ReviewFixesTest is PoolBase {
 
     /// 16 old asks can't use up the limit of a new bid
     function test_oldAsksCantBlockABid() public {
-        for (int24 i; i < 16; ++i) _place(ben, 100 + 10 * i, true, 1e18);
+        for (int24 i; i < 16; ++i) {
+            _place(ben, 100 + 10 * i, true, 1e18);
+        }
         _moveTo(500);
         (uint256 bid,) = _place(ana, 400, false, 1e21);
         _moveTo(300);
