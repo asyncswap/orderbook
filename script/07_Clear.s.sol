@@ -5,8 +5,8 @@ import {PoolKey} from "v4-core/types/PoolKey.sol";
 import {Orderbook} from "src/Orderbook.sol";
 import {Step, console} from "./Step.sol";
 
-/// @notice Fills the ranges the price has passed that no swap has cleared yet, because one swap clears 8 at most. Anyone can
-///         run it. ORDERBOOK and TOKEN say which pool, as in 01_CreatePool. RANGES is the most to clear: 50 unless set.
+/// @notice Fills the ranges the price has passed that no swap has cleared yet, because one swap clears 8 at most. Swaps
+///         back towards them revert with ClearFirst while too many are left. Anyone can run it. ORDERBOOK and TOKEN say which pool, as in 01_CreatePool. RANGES is the most to clear: 50 unless set.
 contract Clear is Step {
     function run() external returns (uint256 cleared) {
         Orderbook orders = _orders();

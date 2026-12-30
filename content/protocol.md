@@ -28,11 +28,13 @@ When a tick orderbook fills, it closes. The next order at that range opens a new
 
 Whether a range has been crossed depends only on the current price. Open ranges are kept as a tree of bitmaps, so finding the nearest takes three storage reads, however many there are.
 
-A swap clears at most 8 ranges. The next swap clears more, and anyone can call `clear(key, maxRanges)`. If the price returns before that, a range left over turns back and keeps waiting.
+A swap clears up to 8 ranges after it trades. The next swap clears up to 8 of what is left before it trades, so the price can't go back through an order it already crossed. If that isn't enough, a swap back towards the rest reverts with `ClearFirst`. One further away can't undo them, so it goes ahead. Anyone can call `clear(key, maxRanges)`, in several calls if there are many.
+
+`place`, `cancel` and `claim` also clear up to 2 each, once their own work is done. If that fails they carry on without it, so no range can stop the owners of others from leaving.
 
 ## Swapping from the hook
 
-`swapAndPlace` makes the hook swap in its own pool. Uniswap doesn't call a hook about its own swaps, so it clears the ranges it crossed itself. It stops one step past the end of the range, because exactly at the end the pool can still count the price as inside.
+`swapAndPlace` makes the hook swap in its own pool. Uniswap doesn't call a hook about its own swaps, so it clears by itself, before and after. It stops one step past the end of the range, because exactly at the end the pool can still count the price as inside.
 
 ## Where the money is
 
@@ -46,7 +48,7 @@ The contract holds no tokens itself, and keeps no ETH between transactions.
 
 ## The fee
 
-A filled order pays 0.02% of its proceeds, rounded up, when it is claimed. LP fees are all the owner's, and an order that hasn't filled pays nothing when it is cancelled. What `swapAndPlace` trades at once doesn't pay it either.
+An order pays 0.02% of what it sold for, rounded up, when it is claimed or cancelled. One cancelled part of the way pays on the part that sold, and one that sold nothing pays nothing. LP fees are all the owner's. What `swapAndPlace` trades at once doesn't pay it either.
 
 Fees wait in the contract as claims, in the currency the order received. Anyone can call `collect(currency)`, and it always pays `feeRecipient`, the Async Swap Safe. The rate and the recipient are fixed at deployment.
 

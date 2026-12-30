@@ -29,7 +29,8 @@ abstract contract PoolBase is Test {
 
     int24 constant SPACING = 10;
     uint24 constant FEE = 500; // 0.05%
-    uint160 constant FLAGS = Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
+    uint160 constant FLAGS =
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.BEFORE_DONATE_FLAG;
     uint256 constant MIN = 2e12; // of currency1, which stands in for USDC
 
     PoolManager pm;
@@ -131,6 +132,17 @@ abstract contract PoolBase is Test {
         return (share * 2 + 9999) / 10_000;
     }
 
+    /// @dev What `liquidity` in the range at `tick` has sold for at the pool's price now, rounded as the pool does.
+    function _sold(uint128 liquidity, int24 tick, bool zeroForOne) internal view returns (uint256) {
+        uint160 a = TickMath.getSqrtPriceAtTick(tick);
+        uint160 b = TickMath.getSqrtPriceAtTick(tick + SPACING);
+        (uint160 p,,,) = pm.getSlot0(pool);
+        p = p < a ? a : p > b ? b : p;
+        return zeroForOne
+            ? SqrtPriceMath.getAmount1Delta(a, p, liquidity, false)
+            : SqrtPriceMath.getAmount0Delta(p, b, liquidity, false);
+    }
+
     /// @dev Sends all fees to the Safe. What is then left in the contract isn't a fee.
     function _collect() internal {
         for (uint256 i; i < 2; ++i) {
@@ -200,8 +212,13 @@ contract OrderbookTest is PoolBase {
         (uint256 down,) = _place(ana, -100, false, 1e18);
         (uint256 half,) = _place(ana, 200, true, 1e18);
         _moveTo(205);
-        _cancel(ana, half); // only part of it sold
-        assertEq(orders.fees(key.currency0) + orders.fees(key.currency1), 0);
+        uint256 part = _sold(orders.getOrderbook(half).liquidity, 200, true);
+        assertGt(part, 0);
+        _cancel(ana, half); // only part of it sold, and that part pays
+        assertEq(orders.fees(key.currency0), 0);
+        assertEq(orders.fees(key.currency1), _fee(part));
+        _collect();
+        uint256 had = key.currency1.balanceOf(safe);
 
         uint256 sold = orders.getOrderbook(up).proceeds;
         orders.claim(up, ana);
@@ -215,7 +232,7 @@ contract OrderbookTest is PoolBase {
         assertEq(orders.feeRecipient(), safe);
         vm.prank(ben);
         orders.collect(key.currency1);
-        assertEq(key.currency1.balanceOf(safe), _fee(sold));
+        assertEq(key.currency1.balanceOf(safe) - had, _fee(sold));
         assertEq(orders.fees(key.currency0), _fee(bought)); // the other is still there
         _collect();
         assertEq(orders.collect(key.currency0), 0);
@@ -389,19 +406,157 @@ contract OrderbookTest is PoolBase {
         }
     }
 
-    /// @dev The cost of the cap: a range left over is undone if the price returns first. The order stays valid.
-    function test_aRangeLeftOverIsUndoneIfThePriceReturnsFirst() public {
+    /// @dev A range left over by the cap is filled before the next swap trades, so that swap can't undo it.
+    function test_aRangeLeftOverIsFinal() public {
         uint256 max = orders.MAX_RANGES();
         uint256 last;
         for (uint256 i; i <= max; ++i) {
             (last,) = _place(ana, int24(100 + 10 * int256(i)), true, 1e18);
         }
         _moveTo(500);
-        _moveTo(0);
         assertFalse(orders.getOrderbook(last).filled);
-        assertEq(orders.clear(key, 100), 0);
-        _moveTo(500);
+        uint256 s = vm.snapshotState();
+        _moveTo(0);
         assertTrue(orders.getOrderbook(last).filled);
+        vm.revertToState(s);
+        _swapAndPlace(ben, 0, true, 1e24); // the hook isn't called about its own swap
+        assertTrue(orders.getOrderbook(last).filled);
+    }
+
+    /// @dev Past two times the cap, a swap back through what is left waits for `clear`, which anyone can call.
+    function test_swapsBackWaitForClear() public {
+        uint256 s = vm.snapshotState();
+        _swapsBackWaitForClear(true);
+        vm.revertToState(s);
+        _swapsBackWaitForClear(false);
+    }
+
+    function _swapsBackWaitForClear(bool zeroForOne) internal {
+        uint256 last = _cross(2 * orders.MAX_RANGES() + 1, zeroForOne);
+        _refusesToSwapBack(zeroForOne);
+        uint256 s = vm.snapshotState();
+        vm.prank(ben);
+        assertEq(orders.clear(key, 1), 1);
+        _moveTo(0);
+        assertEq(orders.clear(key, 100), 0);
+        vm.revertToState(s);
+        _cancel(ana, last); // its owner can still leave, and that clears enough
+        _moveTo(0);
+        assertEq(orders.clear(key, 100), 0);
+    }
+
+    /// @dev Placing, cancelling and claiming each clear a few of the ranges left over.
+    function test_ordersClearWhatIsLeft() public {
+        uint256 s = vm.snapshotState();
+        _ordersClearWhatIsLeft(true);
+        vm.revertToState(s);
+        _ordersClearWhatIsLeft(false);
+    }
+
+    function _ordersClearWhatIsLeft(bool zeroForOne) internal {
+        uint256 some = orders.ORDER_RANGES();
+        uint256 first = orders.lastOrderbook() + 1;
+        uint256 last = _cross(3 * orders.MAX_RANGES(), zeroForOne);
+        uint256 left = _left();
+        assertEq(left, 2 * orders.MAX_RANGES());
+        (uint256 id,) = _place(ben, zeroForOne ? int24(700) : int24(-700), zeroForOne, 1e18);
+        assertEq(_left(), left -= some);
+        orders.claim(first, ana);
+        assertEq(_left(), left -= some);
+        _cancel(ana, last); // one of those left
+        assertEq(_left(), left -= some + 1);
+        _swapAndPlace(ben, zeroForOne ? int24(720) : int24(-720), zeroForOne, 1e18); // not reached, so it only places
+        assertEq(_left(), left -= some);
+
+        // If they can't be cleared, orders go on without it.
+        vm.mockCallRevert(address(orders), abi.encodeWithSelector(Orderbook.clear.selector), "");
+        _cancel(ben, id);
+        orders.claim(first + 1, ana);
+        _place(ben, zeroForOne ? int24(700) : int24(-700), zeroForOne, 1e18);
+        vm.clearMockedCalls();
+        assertEq(_left(), left);
+    }
+
+    function _left() internal returns (uint256 left) {
+        uint256 s = vm.snapshotState();
+        left = orders.clear(key, 100);
+        vm.revertToState(s);
+    }
+
+    /// @dev A swap further away can't undo what is left, so it goes ahead, and clears more of it.
+    function test_swapsAwayDontWait() public {
+        uint256 s = vm.snapshotState();
+        _swapsAwayDontWait(true);
+        vm.revertToState(s);
+        _swapsAwayDontWait(false);
+    }
+
+    function _swapsAwayDontWait(bool zeroForOne) internal {
+        int24 sign = zeroForOne ? int24(1) : int24(-1);
+        uint256 max = orders.MAX_RANGES();
+        uint256 last = _cross(6 * max, zeroForOne); // the first swap clears `max` of them
+        _moveTo(700 * sign);
+        assertFalse(orders.getOrderbook(last).filled);
+        _refusesToSwapBack(zeroForOne);
+        (,, uint256 received) = _swapAndPlace(ben, 710 * sign, !zeroForOne, 1e18); // and the hook's own swap
+        assertGt(received, 0);
+        assertFalse(orders.getOrderbook(last).filled);
+        assertEq(orders.clear(key, 100), max); // each of the two cleared twice `max`
+        assertTrue(orders.getOrderbook(last).filled);
+        _moveTo(0);
+    }
+
+    /// @dev Orders in `count` ranges on one side, all crossed by one swap. Returns the last to be cleared.
+    function _cross(uint256 count, bool zeroForOne) internal returns (uint256 last) {
+        int24 sign = zeroForOne ? int24(1) : int24(-1);
+        for (uint256 i; i < count; ++i) {
+            (uint256 id,) = _place(ana, sign * int24(100 + 10 * int256(i)), zeroForOne, 1e18);
+            last = id;
+        }
+        _moveTo(600 * sign);
+        assertFalse(orders.getOrderbook(last).filled);
+    }
+
+    function _refusesToSwapBack(bool zeroForOne) internal {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(orders),
+                IHooks.beforeSwap.selector,
+                abi.encodeWithSelector(Orderbook.ClearFirst.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        this.moveTo(0);
+        uint256 value = zeroForOne && key.currency0.isAddressZero() ? 1e18 : 0;
+        vm.prank(ben);
+        vm.expectRevert(Orderbook.ClearFirst.selector);
+        orders.swapAndPlace{value: value}(key, 0, zeroForOne, 1e18);
+    }
+
+    /// @dev Whatever way the price goes, and whichever swaps are refused, an order it has crossed never goes back to unsold.
+    function testFuzz_crossedOrdersStayCrossed(int256[8] memory moves) public {
+        uint256[] memory ids = new uint256[](60);
+        bool[] memory sold = new bool[](60);
+        for (uint256 i; i < 60; ++i) {
+            bool up = i < 30;
+            int24 at = int24(10 * int256(i % 30 + 1));
+            (ids[i],) = _place(ana, up ? at : -at, up, 1e18);
+        }
+        for (uint256 m; m < moves.length; ++m) {
+            try this.moveTo(int24(bound(moves[m], -400, 400))) {} catch {}
+            (, int24 current,,) = StateLibrary.getSlot0(pm, pool);
+            for (uint256 i; i < 60; ++i) {
+                Orderbook.TickOrderbook memory o = orders.getOrderbook(ids[i]);
+                bool now_ = o.filled || (o.zeroForOne ? current >= o.tick + SPACING : current < o.tick);
+                assertTrue(now_ || !sold[i]);
+                sold[i] = now_;
+            }
+        }
+    }
+
+    function moveTo(int24 tick) external {
+        _moveTo(tick);
     }
 
     function test_theNextSwapFinishesTheRest() public {
@@ -507,7 +662,9 @@ contract OrderbookTest is PoolBase {
         t1.approve(at, type(uint256).max);
         vm.expectRevert(Orderbook.OrderTooSmall.selector);
         Orderbook(at).place(key, 199_980, false, 1e6);
-        Orderbook(at).place(key, 199_980, false, 1e10);
+        vm.expectRevert(Orderbook.OrderTooSmall.selector);
+        Orderbook(at).place(key, 199_980, false, 1e10); // about 20 units, and the fee would be one of them
+        Orderbook(at).place(key, 199_980, false, 1e13);
         vm.stopPrank();
     }
 
@@ -619,6 +776,7 @@ contract OrderbookTest is PoolBase {
             assertTrue(
                 bytes4(why) == Orderbook.OrderTooSmall.selector || bytes4(why) == Pool.TickLiquidityOverflow.selector
                     || bytes4(why) == SafeCast.SafeCastOverflow.selector
+                    || bytes4(why) == Orderbook.RangeTooLarge.selector
             );
             assertEq(key.currency0.balanceOf(ana) + key.currency1.balanceOf(ana), had);
         }
@@ -860,6 +1018,7 @@ contract PoolHandler is PoolBase {
     address[3] who;
     uint256 public fills;
     uint256 public cancels;
+    uint256 public partly;
     uint256 public capped;
     uint256 public refused;
     uint256 public swapped;
@@ -966,20 +1125,20 @@ contract PoolHandler is PoolBase {
         uint256 had1 = key.currency1.balanceOf(by);
         uint256 fees0 = orders.fees(key.currency0);
         uint256 fees1 = orders.fees(key.currency1);
+        uint256 sold = b.filled ? uint256(b.proceeds) * mine / b.liquidity : _sold(mine, b.tick, b.zeroForOne);
         uint256 a0;
         uint256 a1;
         if (b.filled && byClaim) (a0, a1) = orders.claim(id, by);
         else (a0, a1) = _cancel(by, id);
         assertEq(key.currency0.balanceOf(by) - had0, a0, "paid 0");
         assertEq(key.currency1.balanceOf(by) - had1, a1, "paid 1");
-        if (b.filled) {
-            uint256 share = uint256(b.proceeds) * mine / b.liquidity;
-            assertGe(b.zeroForOne ? a1 : a0, share - _fee(share), "share of proceeds");
-            (fees0, fees1) = b.zeroForOne ? (fees0, fees1 + _fee(share)) : (fees0 + _fee(share), fees1);
-        } else {
+        if (!b.filled) {
             ++cancels;
+            if (sold != 0) ++partly;
         }
-        assertEq(orders.fees(key.currency0), fees0, "fee 0"); // none unless it filled
+        assertGe(b.zeroForOne ? a1 : a0, sold - _fee(sold), "what it sold for");
+        (fees0, fees1) = b.zeroForOne ? (fees0, fees1 + _fee(sold)) : (fees0 + _fee(sold), fees1);
+        assertEq(orders.fees(key.currency0), fees0, "fee 0");
         assertEq(orders.fees(key.currency1), fees1, "fee 1");
         assertEq(orders.liquidityOf(id, by), 0);
     }
@@ -1172,6 +1331,7 @@ contract OrderbookInvariants is Test {
 
     function afterInvariant() public {
         h.exitAll();
+        emit log_named_uint("partly sold cancels", h.partly());
     }
 }
 

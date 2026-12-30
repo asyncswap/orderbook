@@ -21,7 +21,7 @@ A swap that fills orders never moves their tokens or calls their owners. It keep
 
 ## Why donations and other pool fees are refused
 
-Uniswap can't pay out more than about 1.7 × 10^38 of a token's smallest unit in fees at once. Someone who mints their own token freely could push a range past that, and its orders could then never be cancelled or filled. So these pools refuse Uniswap's `donate`, and a pool's fee can only be 0.05%, 0.3% or 1%. Swaps alone would then take an impractical number to get there, unless the token's price is absurdly low.
+Uniswap can't pay out more than about 1.7 × 10^38 of a token's smallest unit in fees at once. Someone who mints their own token freely could push a range past that, and its orders could then never be cancelled or filled. So these pools refuse Uniswap's `donate`, a pool's fee can only be 0.05%, 0.3% or 1%, and one range can't hold more than about 5 × 10^33 units of either token. Swaps alone would then take millions to get there. An order that would take a range past that reverts with `RangeTooLarge`.
 
 ## How it is tested
 
@@ -33,16 +33,16 @@ All of it is in [`test/Orderbook.t.sol`](../test/Orderbook.t.sol), and runs with
 | Range ends | Fills happen exactly when the price passes the end of a range, and not one step before |
 | Limit price | Random `swapAndPlace` calls never trade worse than the end of the range, less the pool's fee |
 | Reentrancy | An owner who swaps through orders while being paid can't change what anyone gets |
-| The 0.02% fee | It is taken once, only from filled orders, and only the Safe can receive it |
-| Hostile tokens | Donations are refused, and 600 huge swaps at the highest fee don't come near the limit that would freeze an order |
+| The 0.02% fee | It is taken once, on exactly what an order sold for, and only the Safe can receive it |
+| Hostile tokens | Donations are refused, and 600 huge swaps at the highest fee don't come near the limit that would freeze an order, nor do 800 against the largest range allowed |
 | Gas | A swap costs the same with one order in a range or many |
 
 Tests show that bugs weren't found, not that there are none.
 
 ## Known limits
 
-- **Spam ranges.** Orders at the minimum in many ranges make swaps cost more and use up the 8 that one swap clears. The minimum prices this and doesn't stop it: whoever does it pays gas for each range and ties up the minimum in each, but gets it back by cancelling.
-- **A range left over can turn back.** If a swap crosses more than 8 ranges, the rest aren't final until the next swap or a call to `clear`.
+- **Spam ranges.** Orders at the minimum in many ranges make swaps cost more, and can make those in one direction wait for `clear`. The minimum prices this and doesn't stop it: whoever does it pays gas for each range and ties up the minimum in each, but gets it back by cancelling.
+- **Swaps can wait for `clear`.** A swap clears up to 8 crossed ranges before it trades and up to 8 after. If one crosses more than 16, swaps back towards the rest revert with `ClearFirst` until they are cleared. Anyone can call `clear`, and until then no price change can undo those fills. Swaps the other way keep working and clear more, and placing, cancelling and claiming clear up to 2 each. Someone can cause this on purpose by funding an order in each range and moving the price through them.
 - **Your price is public.** An order can be filled the moment the market moves past it.
 - **New pools start empty.** Existing Uniswap pools can't add the hook, and in a pool with little liquidity the price is easy to move.
 
