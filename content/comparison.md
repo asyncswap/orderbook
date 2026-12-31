@@ -19,6 +19,20 @@ None is best at everything. Orderbook is built for swaps that run into many orde
 | Joining a range that has earned fees | Works, and you get none of the earlier fees | The same | Can revert with `InRange` |
 | Who can collect a filled order | Anyone, always to its owner | Its owner, to any address | Its owner, to any address |
 
+## Limit orders as a liquidity position
+
+All four hooks here start from the same idea, the one in [how orders work](protocol.md#orders-are-liquidity): an order is a Uniswap v4 position one tick spacing wide, holding a single token. A swap that takes the price through the range sells that token for the other. What makes it a limit order and not an ordinary position is that the hook steps in once the price has crossed, removes the position, and keeps the proceeds for the maker, so the price turning back can't buy them in again.
+
+Where they differ is how much of that removal one swap does, and what becomes of the orders a swap leaves behind.
+
+- **Orderbook** removes crossed ranges in the swap itself: up to 8 before it trades and 8 after. Anything past that waits, and is cleared by the next swap, by `place`, `cancel` or `claim`, or by a direct `clear`. A fill is final once its range is cleared, and a swap that would move the price back through ranges still waiting reverts with `ClearFirst` until someone clears them, so the price coming back can't undo a crossed order.
+- **[Zora's limit order book](https://github.com/ourzora/zora-protocol/tree/main/packages/limit-orders)** is a separate contract, not the hook itself. On its newer pools the hook calls it after each swap, and it fills up to 50 orders. Orders past that wait for a third party to fill them, who is paid the order's accrued LP fees for doing so. A later swap can move the price back through orders still waiting, so until a filler reaches them a crossed order can be left unfilled.
+- **OpenZeppelin** and the **Uniswap example** remove every crossed order in the same swap. There are no leftovers to chase, but a swap through many orders does all of that work at once, which is the cost in the [gas](#gas) table above.
+
+So the choice is between clearing everything in one swap and capping the work per swap. A cap keeps a single swap cheap when it crosses many orders, at the price of orders that wait to be cleared. Orderbook caps the work but guards the gap, by refusing a swap back through orders still waiting; the others either don't cap, or leave that gap for third parties to close.
+
+Zora isn't in the tables above: it prices and pays out through its own pools and token model, so a like-for-like gas or fee row would mislead.
+
 ## Gas
 
 What each transaction costs, after refunds:
