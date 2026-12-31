@@ -78,7 +78,7 @@ contract LeftoversTest is PoolBase {
 
     /// Only a swap back towards what is left may be refused, and only when it can't clear it all first.
     function _swap(int24 to, uint256 sells, uint256 buys) internal {
-        bool down = to < _tick();
+        bool down = _movesDown(to);
         try this.moveTo(to) {}
         catch (bytes memory why) {
             assertEq(why, _wrappedClearFirst(), "failed for another reason");

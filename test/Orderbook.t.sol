@@ -104,6 +104,13 @@ abstract contract PoolBase is Test {
         );
     }
 
+    /// @dev The direction `_moveTo(to)` swaps in: a fall in price. It follows `_moveToPrice`, which compares sqrt prices, not
+    ///      ticks: when the price sits above the tick boundary, a move to that same tick still swaps down.
+    function _movesDown(int24 to) internal view returns (bool) {
+        (uint160 now_,,,) = pm.getSlot0(pool);
+        return TickMath.getSqrtPriceAtTick(to) < now_;
+    }
+
     function _place(address who, int24 tick, bool zeroForOne, uint256 amount)
         internal
         returns (uint256 orderbook, uint256 paid)
