@@ -223,11 +223,15 @@ contract Orderbook is IUnlockCallback {
         return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
     }
 
-    /// @dev Crossed ranges are filled before the price can move back through them. If too many are left, `clear` must run
-    ///      first. Only a swap towards them has to wait: selling currency0 lowers the price, so it can only undo sales of
-    ///      currency0, and selling currency1 only those of currency1.
+    /// @dev Crossed ranges are filled before the price can move back through them. The swap's own side — the only one it
+    ///      could undo — is cleared first and gets the whole budget, so crossed ranges on the far side can't starve it. If
+    ///      its own side still has a crossed range after that, `clear` must run first. Whatever budget is left then clears
+    ///      the far side, as before. Only a swap towards crossed ranges waits: selling currency0 lowers the price, so it can
+    ///      only undo sales of currency0, and selling currency1 only those of currency1.
     function _clearBeforeSwap(PoolKey memory key, bool zeroForOne) private {
-        if (_clear(key, MAX_RANGES) == MAX_RANGES && _isLeft(key, zeroForOne)) revert ClearFirst();
+        uint256 cleared = _clearSide(key, zeroForOne, MAX_RANGES);
+        if (cleared == MAX_RANGES && _isLeft(key, zeroForOne)) revert ClearFirst();
+        _clearSide(key, !zeroForOne, MAX_RANGES - cleared);
     }
 
     /// @dev Whether one side has a crossed range that isn't cleared yet.
@@ -471,18 +475,22 @@ contract Orderbook is IUnlockCallback {
         emit OrderClosed(id, owner, amount0, amount1);
     }
 
-    /// @dev Fills the tick orderbooks the price has gone all the way through. Removing them doesn't move the price.
+    /// @dev Fills the tick orderbooks the price has gone all the way through, the currency0 side first. Removing them
+    ///      doesn't move the price.
     function _clear(PoolKey memory key, uint256 maxRanges) private returns (uint256 cleared) {
+        cleared = _clearSide(key, true, maxRanges);
+        cleared += _clearSide(key, false, maxRanges - cleared);
+    }
+
+    /// @dev Fills the crossed tick orderbooks on one side, up to `maxRanges`.
+    function _clearSide(PoolKey memory key, bool zeroForOne, uint256 maxRanges) private returns (uint256 cleared) {
         PoolId pool = key.toId();
         (, int24 current,,) = poolManager.getSlot0(pool);
-        for (uint256 side; side < 2; ++side) {
-            bool zeroForOne = side == 0;
-            while (cleared < maxRanges) {
-                (bool found, int24 tick) = nearest(pool, zeroForOne, key.tickSpacing);
-                if (!found || !_crossed(current, tick, key.tickSpacing, zeroForOne)) break;
-                _fill(openOrderbook[pool][zeroForOne][tick]);
-                ++cleared;
-            }
+        while (cleared < maxRanges) {
+            (bool found, int24 tick) = nearest(pool, zeroForOne, key.tickSpacing);
+            if (!found || !_crossed(current, tick, key.tickSpacing, zeroForOne)) break;
+            _fill(openOrderbook[pool][zeroForOne][tick]);
+            ++cleared;
         }
     }
 
